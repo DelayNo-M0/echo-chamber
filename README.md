@@ -2,7 +2,7 @@
 
 在几乎全黑的会议室用声音短暂看见路线，找到正在振动的手机并撤离。
 
-[在线试玩](https://delayno-m0.github.io/echo-chamber/) · [游戏设计与迭代](DESIGN.md)
+[在线试玩](https://delayno-m0.github.io/echo-chamber/)
 
 ## 游玩
 
