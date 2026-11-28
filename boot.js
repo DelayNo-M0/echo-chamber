@@ -19,7 +19,7 @@ async function startEcho() {
   await nextStartupFrame();
   await nextStartupFrame();
   performance.mark("echo-advice-visible");
-  const minAdvisoryTime = new Promise((resolve) => setTimeout(resolve, 3200));
+  const minAdvisoryTime = new Promise((resolve) => setTimeout(resolve, 4800));
 
   try {
     const normals = loadGameScript("meeting-normals.js").then(() =>

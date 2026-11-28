@@ -9,14 +9,16 @@ const echoTutorialText = {
 };
 
 const echoTutorialLayout = {
-  phone: [-9.185, 1.397, 7.69],
-  phoneSound: [-8.98, 1.397, 7.69],
+  phone: [-9.185, 1.397, 8.33],
   actors: [
     {route: [[-0.13, 9.27]], phase: 0, yaw: Math.PI * 0.68, weapon: "MPX", lessonRole: "overload"},
     {route: [[8.18, 2.56]], phase: 0, yaw: 0, weapon: "MPX", lessonRole: "hit"},
   ],
   triggerX: 2.55,
   triggerZ: [6.1, 9.64],
+  singleShotRange: 5.2,
+  hitLockTime: 1,
+  hitTurnTime: 0.32,
   walls: [
     EchoWorld.box("wall", [-3.81, 1.75, 5.53], [8.62, 3.5, 0.05], false),
     EchoWorld.box("wall", [8.30, 1.75, -0.49], [1.24, 3.5, 0.05], false),
@@ -24,7 +26,7 @@ const echoTutorialLayout = {
   // Follow the marked corridor, bending through the opening in the glass partition.
   floorPath: [
     [14.72, 0.027, 7.11], [12.5, 0.027, 7.41], [2.59, 0.027, 7.40],
-    [1.39, 0.027, 6.78], [0.23, 0.027, 6.78], [-0.62, 0.027, 7.55], [-8.65, 0.027, 7.69],
+    [1.39, 0.027, 6.78], [0.23, 0.027, 6.78], [-0.62, 0.027, 7.55], [-8.65, 0.027, 8.33],
   ],
   floorKeys: [
     {x: 14.63, z: 6.98, width: 1.60, description: "静步", rows: [["quiet"]]},
@@ -50,7 +52,7 @@ class EchoTutorial {
       ...box("phone", echoTutorialLayout.phone, source.size, false, false),
       geometry: source.geometry && {...source.geometry, vertices: source.geometry.vertices.map((point) => add(point, offset))},
     };
-    this.phoneSound = echoTutorialLayout.phoneSound;
+    this.phoneSound = add(this.phone.center, [0.205, 0, 0]);
     this.walls = echoTutorialLayout.walls;
     this.captions = [];
     this.caption = null;
@@ -107,6 +109,19 @@ class EchoTutorial {
     return patrol.lessonRole === "overload" && this.barrage !== "complete";
   }
 
+  locksActions(time) {
+    return time >= this.hitAt && time < this.hitAt + echoTutorialLayout.hitLockTime;
+  }
+
+  guideHitView(time) {
+    if (!this.locksActions(time)) return;
+    const {yaw, pitch, yawTravel, pitchTravel} = this.hitView;
+    const fraction = Math.min(1, (time - this.hitAt) / echoTutorialLayout.hitTurnTime);
+    const eased = fraction * fraction * (3 - 2 * fraction);
+    this.game.state.yaw = yaw + yawTravel * eased;
+    this.game.state.pitch = pitch + pitchTravel * eased;
+  }
+
   update(patrol) {
     if (!patrol.alive) return;
     if (patrol.lessonRole === "overload") this.updateBarrage(patrol);
@@ -149,20 +164,10 @@ class EchoTutorial {
   updateSingleShot(patrol) {
     if (Number.isFinite(this.hitAt)) return;
     const {game} = this;
-    const {time, position, waves} = game.state;
-    const hearing = game.hearing();
-    if (hearing.flash) return;
-    const {camera, fov} = game.playerView();
-    const aspect = game.canvas.clientWidth / Math.max(1, game.canvas.clientHeight);
-    const {distance, blocked, unit, sub} = EchoWorld;
+    const {time, position, yaw, pitch} = game.state;
+    const {distance, blocked, unit, sub, clamp} = EchoWorld;
+    if (distance(position, patrol.position) > echoTutorialLayout.singleShotRange) return;
     const [x, , z] = patrol.position;
-    const center = [x, 0.92, z];
-    const inView = game.renderer.visibleSphere(camera, fov, aspect);
-    if (!inView(center, 0.18) || blocked(camera.position, [x, 1.56, z])) return;
-    const light = Math.max(game.renderer.echoAt(center, waves, time),
-      game.renderer.senseAt(center, game.proximitySense(hearing.range)));
-    if (light <= 0.012) return;
-
     const torso = [position[0], 1.24, position[2]];
     patrol.yaw = Math.atan2(torso[0] - x, torso[2] - z);
     const {muzzle, frame} = this.shotPose(patrol, time);
@@ -176,6 +181,15 @@ class EchoTutorial {
     game.gunfire(patrol.weapon, muzzle, frame);
     game.projectileSound(muzzle, direction, travel);
     game.hitPlayer(muzzle, direction, travel);
+    const [dx, dy, dz] = sub([x, 1.43, z], position);
+    const turn = Math.atan2(dx, dz) - yaw;
+    this.hitView = {
+      yaw, pitch,
+      yawTravel: Math.atan2(Math.sin(turn), Math.cos(turn)),
+      pitchTravel: clamp(Math.atan2(dy, Math.hypot(dx, dz)), -1.27, 1.27) - pitch,
+    };
+    game.trigger = null;
+    game.resetAimInput();
   }
 
   shotPose(patrol, time) {

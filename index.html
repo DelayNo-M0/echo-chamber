@@ -4,14 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#000000">
-  <meta name="description" content="ECHO CHAMBER（回声暗室）是一款用声音短暂看见场景的第一人称网页游戏。">
-  <title>ECHO CHAMBER（回声暗室）</title>
+  <meta name="description" content="ECHO CHAMBER · 回声暗室是一款用声音短暂看见场景的第一人称网页游戏。">
+  <title>ECHO CHAMBER · 回声暗室</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="boot.js"></script>
 </head>
 <body>
-  <main aria-label="ECHO CHAMBER（回声暗室）">
+  <main aria-label="ECHO CHAMBER · 回声暗室">
     <canvas id="world" aria-label="第一人称游戏画面"></canvas>
+    <audio id="menu-soundtrack" preload="metadata" src="assets/menu-music/The_Kinetic_Shutdown.m4a" hidden></audio>
     <canvas class="ending-water menu-water" id="menu-water" aria-hidden="true" hidden></canvas>
     <p id="tutorial-caption" class="scene-caption" role="status"></p>
     <div id="tutorial-fade" class="tutorial-fade" aria-hidden="true" hidden></div>
@@ -26,7 +27,7 @@
 
     <section class="menu" id="menu" aria-labelledby="title" data-screen="home" hidden>
       <div class="menu-layout">
-        <h1 id="title" tabindex="-1">ECHO CHAMBER<span class="menu-title-translation">（回声暗室）</span></h1>
+        <h1 id="title" tabindex="-1">ECHO CHAMBER <span class="menu-title-translation">回声暗室</span></h1>
         <p id="result" class="menu-result" hidden></p>
         <p id="notice" class="notice" role="status" hidden></p>
         <p id="failure-caption" class="scene-caption" role="status" hidden>可以在设置中选择其他游戏难度</p>
@@ -123,7 +124,7 @@
           <div class="view-options" id="view-options" role="group" aria-label="视角设置"></div>
           <div class="setting-row key-heading">
             <span>键位绑定</span>
-            <button id="reset-bindings" type="button">恢复默认</button>
+            <button id="reset-bindings" type="button" aria-label="恢复默认键位与 FOV" title="恢复默认键位与 FOV">恢复默认</button>
           </div>
           <div class="binding-list" id="binding-list"></div>
           <div class="bind-capture" id="bind-capture" hidden>

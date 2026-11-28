@@ -318,54 +318,71 @@ const EchoAudio = (() => {
     }
 
     start() {
-      let ready;
-      if (!this.ctx) {
-        const AudioType = window.AudioContext || window.webkitAudioContext;
-        if (!AudioType) {
-          if (!this.media) this.media = new EchoMediaAudio(this.paths, this.volume, volumes);
-          return this.media.start();
-        }
-        try {
-          this.ctx = new AudioType({latencyHint: "interactive"});
-        } catch {
-          this.ctx = new AudioType();
-        }
-        ready = this.resume();
-        this.master = this.ctx.createGain();
-        this.master.gain.value = this.volume;
-
-        const compression = this.ctx.createDynamicsCompressor();
-        compression.threshold.value = -2.5;
-        compression.knee.value = 3;
-        compression.ratio.value = 8;
-        compression.attack.value = 0.002;
-        compression.release.value = 0.095;
-        const limiter = this.ctx.createWaveShaper();
-        limiter.curve = Float32Array.from({length: 2049}, (_, i) => {
-          const x = i / 1024 - 1;
-          const excess = Math.max(0, Math.abs(x) - 0.82);
-          return Math.sign(x) * (Math.min(0.82, Math.abs(x)) + 0.155 * Math.tanh(excess / 0.155));
-        });
-        this.mix = compression;
-        this.master.connect(this.mix);
-        this.mix.connect(limiter);
-        limiter.connect(this.ctx.destination);
-
-        this.clearCutoff = Math.min(19500, this.ctx.sampleRate * 0.45);
-        this.sceneHearing = this.makeHearingChannel(this.master);
-        this.sceneFilter = this.sceneHearing.filter;
-        this.gunBus = this.ctx.createGain();
-        this.gunBus.connect(this.sceneFilter);
-        for (const [name, samples] of synthesize(this.ctx.sampleRate)) {
-          const audio = this.ctx.createBuffer(1, samples.length, this.ctx.sampleRate);
-          audio.getChannelData(0).set(samples);
-          this.samples.set(name, audio);
-        }
-        this.loadBank();
-        for (const [name, response] of Object.entries(roomResponse)) this.makeReverb(name, response);
-        this.loadSamples();
+      if (!(window.AudioContext || window.webkitAudioContext)) {
+        if (!this.media) this.media = new EchoMediaAudio(this.paths, this.volume, volumes);
+        return this.media.start();
       }
-      return ready || this.resume();
+      const preparation = this.prepare();
+      return this.ctx ? Promise.all([preparation, this.resume()]) : preparation;
+    }
+
+    prepare() {
+      const AudioType = window.AudioContext || window.webkitAudioContext;
+      if (!AudioType) return Promise.resolve();
+      this.preparation ??= this.prepareAudio(AudioType).catch((error) => {
+        this.ctx?.close?.().catch(() => {});
+        this.ctx = null;
+        this.preparation = null;
+        throw error;
+      });
+      return this.preparation;
+    }
+
+    async prepareAudio(AudioType) {
+      try {
+        this.ctx = new AudioType({latencyHint: "interactive"});
+      } catch {
+        this.ctx = new AudioType();
+      }
+      this.master = this.ctx.createGain();
+      this.master.gain.value = this.volume;
+
+      const compression = this.ctx.createDynamicsCompressor();
+      compression.threshold.value = -2.5;
+      compression.knee.value = 3;
+      compression.ratio.value = 8;
+      compression.attack.value = 0.002;
+      compression.release.value = 0.095;
+      const limiter = this.ctx.createWaveShaper();
+      limiter.curve = Float32Array.from({length: 2049}, (_, i) => {
+        const x = i / 1024 - 1;
+        const excess = Math.max(0, Math.abs(x) - 0.82);
+        return Math.sign(x) * (Math.min(0.82, Math.abs(x)) + 0.155 * Math.tanh(excess / 0.155));
+      });
+      this.mix = compression;
+      this.master.connect(this.mix);
+      this.mix.connect(limiter);
+      limiter.connect(this.ctx.destination);
+
+      this.clearCutoff = Math.min(19500, this.ctx.sampleRate * 0.45);
+      this.sceneHearing = this.makeHearingChannel(this.master);
+      this.sceneFilter = this.sceneHearing.filter;
+      this.gunBus = this.ctx.createGain();
+      this.gunBus.connect(this.sceneFilter);
+      await nextStartupFrame();
+      for (const [name, samples] of synthesize(this.ctx.sampleRate)) {
+        const audio = this.ctx.createBuffer(1, samples.length, this.ctx.sampleRate);
+        audio.getChannelData(0).set(samples);
+        this.samples.set(name, audio);
+      }
+      await nextStartupFrame();
+      await this.loadBank();
+      for (const [name, response] of Object.entries(roomResponse)) {
+        await nextStartupFrame();
+        this.makeReverb(name, response);
+      }
+      this.loadSamples();
+      this.prepared = true;
     }
 
     resume() {
@@ -373,7 +390,7 @@ const EchoAudio = (() => {
     }
 
     isReady() {
-      return this.media ? this.media.ready : Boolean(this.ctx && (!this.ctx.state || this.ctx.state === "running"));
+      return this.media ? this.media.ready : Boolean(this.prepared && (!this.ctx.state || this.ctx.state === "running"));
     }
 
     makeHearingChannel(destination) {
@@ -416,11 +433,16 @@ const EchoAudio = (() => {
       this.reverb.set(name, convolver);
     }
 
-    loadBank() {
+    async loadBank() {
       const bank = globalThis.ECHO_AUDIO_BANK;
       if (!bank) return;
       const decoded = new Map();
+      let deadline = performance.now() + 8;
       for (const [id, base64] of Object.entries(bank.clips)) {
+        if (performance.now() >= deadline) {
+          await nextStartupFrame();
+          deadline = performance.now() + 8;
+        }
         const pcm = new Int16Array(echoDecodeBytes(base64).buffer);
         const clip = this.ctx.createBuffer(1, pcm.length, bank.sampleRate);
         const samples = clip.getChannelData(0);

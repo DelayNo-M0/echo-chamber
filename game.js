@@ -56,12 +56,16 @@ class EchoGame {
     this.progress = new EchoProgress();
     this.ui = new EchoMenu(this);
     this.audio = new EchoAudio(assets.audio, this.ui.preferences.volume / 100);
+    const audioPreparation = this.audio.prepare().catch(() => {});
     this.menuMusic = new EchoMenuMusic(this.ui.preferences.musicVolume / 100, this.ui.preferences.musicOrder);
     this.menuMusic.onChange = () => this.ui.updateMusic();
     this.ui.scene.music = this.menuMusic;
     this.ui.updateMusic();
     this.ending = new EchoEnding(() => this.showScreen("won"));
     this.bindControls();
+    await nextStartupFrame();
+    this.ui.scene.warmHome();
+    await audioPreparation;
     this.lastFrame = performance.now();
     requestAnimationFrame((now) => this.frame(now));
     return this;
@@ -69,6 +73,10 @@ class EchoGame {
 
   inRound() {
     return this.mode === "intro" || this.mode === "playing";
+  }
+
+  actionsLocked() {
+    return this.state?.lesson?.locksActions(this.state.time) === true;
   }
 
   lockedElement() {
@@ -176,7 +184,7 @@ class EchoGame {
     if (this.mode !== "playing" || this.keys.has(code) || event.repeat) return true;
     this.keys.add(code);
     if (action === "fire") this.pressTrigger(code);
-    if (action === "aim") {
+    if (action === "aim" && !this.actionsLocked()) {
       this.aimPress = {code, x: event.clientX, y: event.clientY, dragged: false, locked: this.locked, at: performance.now()};
       this.aimMouse = true;
     }
@@ -215,7 +223,7 @@ class EchoGame {
     const prior = this.mousePosition;
     const {clientX: x, clientY: y, buttons} = event;
     this.mousePosition = [x, y];
-    if (this.mode !== "playing") return;
+    if (this.mode !== "playing" || this.actionsLocked()) return;
     this.recoverMouseButtons(buttons);
     const press = this.aimPress;
     if (press && echoMouseBits[press.code] && Math.hypot(x - press.x, y - press.y) > 5) press.dragged = true;
@@ -381,7 +389,7 @@ class EchoGame {
     this.menuMusic.fadeOut(0.35);
     this.audio.stopVoices();
     if (!won) {
-      this.state.showDifficultyHint = !this.state.tutorial && this.progress.recordFailure() === 6;
+      this.state.showDifficultyHint = !this.state.tutorial && this.progress.recordFailure();
       this.showScreen("lost");
       return;
     }
@@ -461,7 +469,7 @@ class EchoGame {
   }
 
   interaction(key) {
-    if (this.mode !== "playing" || this.state.endingAt !== null || this.state.execution) return null;
+    if (this.mode !== "playing" || this.state.endingAt !== null || this.state.execution || this.actionsLocked()) return null;
     const {doors, tuning} = EchoWorld;
     const {position, time, drops, phone} = this.state;
     if (key !== "F") {
@@ -776,7 +784,7 @@ class EchoGame {
 
   pressTrigger(input = null) {
     const state = this.state;
-    if (this.mode !== "playing" || state.endingAt !== null || state.execution || this.trigger) return;
+    if (this.mode !== "playing" || state.endingAt !== null || state.execution || this.trigger || this.actionsLocked()) return;
     const {weapon, time} = state;
     if (EchoWeapons.fireInterval(weapon.name) && weapon.chambered) {
       this.trigger = {weapon, pressedAt: time, input};
@@ -800,7 +808,7 @@ class EchoGame {
 
   fire(shotAt = this.state?.time) {
     const state = this.state;
-    if (this.mode !== "playing" || state.endingAt !== null || state.execution) return;
+    if (this.mode !== "playing" || state.endingAt !== null || state.execution || this.actionsLocked()) return;
     const weapon = state.weapon;
     if (!weapon.chambered) {
       this.audio.play("weaponEmpty");
@@ -933,6 +941,7 @@ class EchoGame {
 
   movePlayer(dt, quiet = this.isQuiet()) {
     const state = this.state;
+    if (this.actionsLocked()) return 0;
     const key = (name) => Number(this.held(name));
     this.turn((key("turnRight") - key("turnLeft")) * dt * 1.65, (key("lookUp") - key("lookDown")) * dt * 1.36);
     if (state.execution) return 0;
@@ -977,7 +986,7 @@ class EchoGame {
 
   advanceLean(dt) {
     const state = this.state;
-    const target = state.execution ? 0 : Number(this.held("leanRight")) - Number(this.held("leanLeft"));
+    const target = state.execution || this.actionsLocked() ? 0 : Number(this.held("leanRight")) - Number(this.held("leanLeft"));
     state.lean += (target - state.lean) * (1 - Math.exp(-dt * EchoWorld.tuning.lean.response));
     if (Math.abs(state.lean) < 0.001) state.lean = 0;
   }
@@ -1283,6 +1292,7 @@ class EchoGame {
       return;
     }
     this.advanceExecution();
+    state.lesson?.guideHitView(state.time);
 
     state.aim += (Number(this.aimMouse || this.aimToggled) - state.aim) * (1 - Math.exp(-dt * 15));
     const quiet = this.isQuiet();

@@ -97,6 +97,7 @@ class EchoMenu {
       this.savePreferences();
     });
     this.firstEntry = document.getElementById("first-entry");
+    this.viewOptionDisplays = new Map();
     this.makeViewOptions();
     this.makeBindings();
     this.stage.addEventListener("click", (event) => {
@@ -110,6 +111,16 @@ class EchoMenu {
     this.stage.addEventListener("pointermove", (event) => {
       if (game.mode === "menu" && (this.page === "home" || this.page === "equipment")) this.scene.track(event);
     });
+    const retryMusic = (event) => {
+      if (game.mode !== "menu" || !game.menuMusic.autoplayBlocked || !event.isTrusted) return;
+      const control = event.target.closest?.("button");
+      const activatesControl = event.type !== "keydown" || event.key === "Enter" || event.key === " ";
+      if (activatesControl && control &&
+          (this.musicPlayer.contains(control) || control === this.tutorialButton || control === game.primary)) return;
+      game.menuMusic.activate();
+    };
+    window.addEventListener("pointerup", retryMusic, true);
+    window.addEventListener("keydown", retryMusic, true);
     window.addEventListener("storage", (event) => {
       if ((event.key === echoProgressKey || event.key === null) && this.page === "home") this.updateStartAvailability();
     });
@@ -181,14 +192,15 @@ class EchoMenu {
       input.id = "view-" + key;
       input.min = min;
       input.max = max;
-      input.value = this.preferences.view[key];
       name.htmlFor = input.id;
       name.textContent = label;
       value.setAttribute("for", input.id);
       const showValue = () => {
+        input.value = this.preferences.view[key];
         value.value = input.value + unit;
         input.setAttribute("aria-valuetext", value.value);
       };
+      this.viewOptionDisplays.set(key, showValue);
       showValue();
       input.addEventListener("input", () => {
         this.preferences.view[key] = input.valueAsNumber;
@@ -291,9 +303,10 @@ class EchoMenu {
     this.stage.hidden = false;
     this.heading.textContent = echoMenuTitles[page];
     if (page === "home") {
+      this.heading.append(" ");
       const translation = document.createElement("span");
       translation.className = "menu-title-translation";
-      translation.textContent = "（回声暗室）";
+      translation.textContent = "回声暗室";
       this.heading.append(translation);
     }
     this.binding = null;
@@ -382,6 +395,11 @@ class EchoMenu {
       this.renderEquipment();
     } else if (button.id === "reset-bindings") {
       this.preferences.bindings = {...echoDefaultBindings};
+      for (const {key, initial, unit} of echoViewOptions) {
+        if (unit !== "°") continue;
+        this.preferences.view[key] = initial;
+        this.viewOptionDisplays.get(key)?.();
+      }
       this.cancelBinding();
       this.savePreferences();
     } else if (button === this.settingsButton) {

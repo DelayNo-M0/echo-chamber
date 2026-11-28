@@ -105,11 +105,10 @@ class EchoRenderer {
     await nextStartupFrame();
     this.surfaceNormals = new EchoSurfaceNormals(this, globalThis.ECHO_MEETING_NORMALS);
     await nextStartupFrame();
-    this.prepareMap(EchoWorld.geometry);
+    await this.prepareMap(EchoWorld.geometry);
     await nextStartupFrame();
     this.buildWorld();
-    await Promise.all([this.footprintPass.loaded, this.surfaceNormals.texturesReady]);
-    this.warmWeaponMeshes();
+    await Promise.all([this.footprintPass.loaded, this.surfaceNormals.texturesReady, this.warmWeaponMeshes()]);
   }
 
   createProgram() {
@@ -417,7 +416,7 @@ class EchoRenderer {
     }
   }
 
-  prepareMap(data) {
+  async prepareMap(data) {
     const positions = new Int16Array(echoDecodeBytes(data.vertices).buffer);
     const triangles = new Uint32Array(echoDecodeBytes(data.triangles).buffer);
     const edges = new Uint32Array(echoDecodeBytes(data.edges).buffer);
@@ -433,8 +432,10 @@ class EchoRenderer {
       this.mapDepth[target + 2] = positions[source + 2] / 1000;
     }
     const equipmentProps = data.equipmentProps ?? [];
+    await nextStartupFrame();
     this.uploadStaticDepth(equipmentProps);
     this.prepareFloorSurfaces();
+    await nextStartupFrame();
     const body = {role: "wall", color: [1, 1, 1]};
     const equipmentBody = {...body, equipmentProp: true};
     this.mapSegments = [];
@@ -595,24 +596,21 @@ class EchoRenderer {
     };
   }
 
-  warmWeaponMeshes() {
-    if (typeof requestIdleCallback !== "function") return;
+  async warmWeaponMeshes() {
     const meshes = new Set();
     for (const rig of [EchoCharacterMotion.gun, EchoCharacterMotion.mpx]) {
       for (const {mesh} of (rig?.parts ?? []).concat(rig?.worldParts ?? [])) {
         if (mesh?.hardSurface) meshes.add(mesh);
       }
     }
-    const jobs = Array.from(meshes);
-    let index = 0;
-    const warm = (deadline) => {
-      const stop = performance.now() + 3.5;
-      while (index < jobs.length && deadline.timeRemaining() > 1 && performance.now() < stop) {
-        this.hardSurface.upload(jobs[index++]);
+    let deadline = performance.now() + 8;
+    for (const mesh of meshes) {
+      if (performance.now() >= deadline) {
+        await nextStartupFrame();
+        deadline = performance.now() + 8;
       }
-      if (index < jobs.length) requestIdleCallback(warm);
-    };
-    requestIdleCallback(warm);
+      this.hardSurface.upload(mesh);
+    }
   }
 
   warmSurfaceLegs() {
@@ -1481,7 +1479,6 @@ class EchoRenderer {
     this.appendEnvironment(sceneLines, lights, time, footPower, sense, this.visibleSphere(camera, fov, width / height));
     this.appendSightlines(sceneLines, sightlines, lights);
     if (tutorialGuide) this.appendTutorialGuide(sceneLines, tutorialGuide);
-    if (footprints.length) this.appendFootprintGrid(sceneLines, footprints, time, footPower, quietBlend, patrolFootPower);
     const ripples = EchoWater.ripples(airHits.length ? bulletHits.concat(airHits) : bulletHits, footprints, time, footPower, patrolFootPower);
     const particles = [];
     this.appendImpactSparks(particles, bulletHits, time);
@@ -1532,7 +1529,14 @@ class EchoRenderer {
       if (sceneLines.length || surfaceLight || airHits.length) this.drawRefraction(camera, fov, width, height, ripples);
       if (particles.length) this.drawColored(particles, gl.LINES);
       if (blood.length) this.drawColored(blood, gl.TRIANGLES, gl.ONE_MINUS_SRC_ALPHA);
-      if (footprints.length) this.drawFootprintMasks(footprints, time, footPower, quietBlend, camera, fov, width, height, patrolFootPower);
+      if (footprints.length) {
+        const footGrid = [];
+        this.appendFootprintGrid(footGrid, footprints, time, footPower, quietBlend, patrolFootPower);
+        gl.disable(gl.DEPTH_TEST);
+        if (footGrid.length) this.drawColored(footGrid, gl.LINES);
+        this.drawFootprintMasks(footprints, time, footPower, quietBlend, camera, fov, width, height, patrolFootPower);
+        gl.enable(gl.DEPTH_TEST);
+      }
       if (letter) {
         const glyph = [];
         this.appendInteractionGlyph(glyph, letter, camera, fov, height / pixelRatio, interactionKey);

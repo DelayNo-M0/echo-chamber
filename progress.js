@@ -13,10 +13,11 @@ const echoAchievementBadges = [
 const echoDifficultyNames = {easy: "简单", standard: "标准", hard: "困难"};
 const echoProgressKey = "echo-fps-progress-v1";
 const echoBestRunCount = 10;
+const echoFailureHintThreshold = 6;
 
 class EchoProgress {
   constructor() {
-    this.saved = this.read() ?? {unlocked: [], runs: [], tutorialCompleted: false, failureStreak: 0};
+    this.saved = this.read() ?? {unlocked: [], runs: [], tutorialCompleted: false, failureStreak: 0, failureHintShown: false};
     this.panel = document.getElementById("debrief");
     this.badges = document.getElementById("debrief-badges");
     this.ranks = document.getElementById("debrief-ranks");
@@ -25,6 +26,7 @@ class EchoProgress {
   }
 
   read() {
+    if (this.storageUnavailable) return null;
     try {
       const data = JSON.parse(localStorage.getItem(echoProgressKey));
       if (!data) return null;
@@ -33,12 +35,13 @@ class EchoProgress {
       const unlocked = new Set(Array.isArray(data.unlocked) ?
         data.unlocked.filter((id) => echoAchievementBadges.some((badge) => badge.id === id)) : []);
       if (runs.some(({difficulty}) => difficulty === "hard")) unlocked.add("hard");
-      const {failureStreak} = data;
+      const failureStreak = Number.isSafeInteger(data.failureStreak) && data.failureStreak > 0 ? data.failureStreak : 0;
       return {
         tutorialCompleted: data.tutorialCompleted === true,
         unlocked: [...unlocked],
         runs,
-        failureStreak: Number.isSafeInteger(failureStreak) && failureStreak > 0 ? failureStreak : 0,
+        failureStreak,
+        failureHintShown: data.failureHintShown === true && failureStreak >= echoFailureHintThreshold,
       };
     } catch {
       return null;
@@ -58,16 +61,18 @@ class EchoProgress {
     this.saved = data;
     try {
       localStorage.setItem(echoProgressKey, JSON.stringify(data));
+      this.storageUnavailable = false;
     } catch {
-      // Progress remains available in the current page when storage is unavailable.
+      this.storageUnavailable = true;
     }
   }
 
   recordFailure() {
     const saved = this.read() ?? this.saved;
     const failureStreak = saved.failureStreak + 1;
-    this.save({...saved, failureStreak});
-    return failureStreak;
+    const showHint = failureStreak >= echoFailureHintThreshold && !saved.failureHintShown;
+    this.save({...saved, failureStreak, failureHintShown: saved.failureHintShown || showHint});
+    return showHint;
   }
 
   recordWin({time, playStart, hitsTaken, patrols, difficultyId, walkmanEligible = false}) {
@@ -85,7 +90,7 @@ class EchoProgress {
     const newBadges = echoAchievementBadges.filter(({id}) => earned[id] && !saved.unlocked.includes(id));
     const run = {milliseconds: Math.round(elapsed * 1000), difficulty: difficultyId};
     const runs = [...saved.runs, run].sort((a, b) => a.milliseconds - b.milliseconds).slice(0, echoBestRunCount);
-    this.save({...saved, unlocked: saved.unlocked.concat(newBadges.map(({id}) => id)), runs, failureStreak: 0});
+    this.save({...saved, unlocked: saved.unlocked.concat(newBadges.map(({id}) => id)), runs, failureStreak: 0, failureHintShown: false});
     return {newBadges, runs, run};
   }
 

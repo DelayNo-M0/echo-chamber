@@ -217,7 +217,14 @@ body {
 .menu h1:focus { outline: none; }
 
 .menu[data-screen="home"] h1 { font-size: clamp(2.05rem, 6.1vw, 5.6rem); letter-spacing: .075em; }
-.menu-title-translation { display: block; margin-top: .45em; font-size: .36em; letter-spacing: .15em; }
+.menu-title-translation {
+  display: block;
+  margin-top: .56em;
+  color: #d1dee3;
+  font-size: .34em;
+  font-weight: 510;
+  letter-spacing: .17em;
+}
 
 .menu:not([data-screen="home"]) h1 {
   margin-bottom: 1.4rem;

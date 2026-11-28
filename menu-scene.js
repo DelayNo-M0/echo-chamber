@@ -44,6 +44,12 @@ class EchoMenuScene {
       .map((body) => ({body, alpha: 0.92}));
   }
 
+  warmHome() {
+    const {camera, fov} = this.view();
+    this.render(camera, fov, this.renderer.resizeCanvas(), 0, null, [0, 0, 0], 0.13, [], 0);
+    this.renderer.draw(null, [], [], 0);
+  }
+
   prepareGearPreview(batches) {
     const {add, sub, cross, unit} = EchoWorld;
     const positionScale = 1 / (10000 * this.renderer.hardSurface.scale);

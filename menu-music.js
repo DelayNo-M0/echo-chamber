@@ -5,13 +5,14 @@ const echoMusicOrders = ["sequence", "shuffle", "repeat"];
 class EchoMenuMusic {
   constructor(volume, order) {
     this.songs = globalThis.ECHO_MENU_SOUNDTRACK ?? [];
-    this.player = new Audio();
+    this.player = document.getElementById("menu-soundtrack") ?? new Audio();
     this.player.preload = "metadata";
     this.volume = volume;
     this.active = false;
     this.manuallyPaused = false;
     this.fading = null;
     this.playAttempt = 0;
+    this.autoplayBlocked = false;
     this.index = Math.max(0, this.songs.findIndex(({id}) => id === "The_Kinetic_Shutdown"));
     this.setOrder(order);
     this.player.addEventListener("ended", () => {
@@ -37,7 +38,7 @@ class EchoMenuMusic {
     this.player.pause();
     this.index = index;
     this.beats = atob(song.beat);
-    this.player.src = song.src;
+    if (this.player.getAttribute("src") !== song.src) this.player.src = song.src;
     this.notify();
   }
 
@@ -90,12 +91,15 @@ class EchoMenuMusic {
     if (!this.songs.length || (this.manuallyPaused && !force)) return;
     if (force) this.manuallyPaused = false;
     this.cancelFade();
+    this.autoplayBlocked = false;
     this.active = true;
     this.applyVolume(1);
     if (this.player.paused) {
       const attempt = ++this.playAttempt;
-      this.player.play().catch(() => {
-        if (this.playAttempt === attempt && this.player.paused) this.active = false;
+      this.player.play().catch((error) => {
+        if (this.playAttempt !== attempt || !this.player.paused) return;
+        this.active = false;
+        this.autoplayBlocked = error.name === "NotAllowedError";
       }).finally(() => this.notify());
     }
     this.notify();
@@ -104,6 +108,7 @@ class EchoMenuMusic {
   pause() {
     this.playAttempt += 1;
     this.active = false;
+    this.autoplayBlocked = false;
     this.player.pause();
     this.cancelFade();
     this.applyVolume(0);

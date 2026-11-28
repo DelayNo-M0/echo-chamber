@@ -10,6 +10,7 @@ class EchoSurfaceNormals {
     this.texturesReady = Promise.resolve();
     const gl = this.gl;
     if (!data?.edgeMasks || !gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision) return;
+    this.vertexReceivers = data.vertexReceivers && gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) > 0;
     try {
       this.program = this.createProgram();
     } catch (error) {
@@ -96,18 +97,22 @@ class EchoSurfaceNormals {
   }
 
   createProgram() {
+    const projectedEcho = this.vertexReceivers ? "varying float vEcho;" : "varying vec2 vEchoUv;";
     const vertex = [
       "attribute vec3 aPosition;",
       "attribute vec2 aUv;",
       "attribute float aSample;",
       "uniform float uLevelRows, uPositionScale;",
       "varying vec3 vWorld;",
-      "varying vec2 vUv, vEchoUv;",
+      "varying vec2 vUv;",
+      projectedEcho,
+      this.vertexReceivers ? "uniform sampler2D uEchoLevels;" : "",
       echoProjection,
       "void main() {",
       "  vWorld = aPosition * uPositionScale;",
       "  vUv = aUv / 4096.0;",
-      "  vEchoUv = vec2((mod(aSample, 256.0) + 0.5) / 256.0, (floor(aSample / 256.0) + 0.5) / uLevelRows);",
+      "  vec2 echoUv = vec2((mod(aSample, 256.0) + 0.5) / 256.0, (floor(aSample / 256.0) + 0.5) / uLevelRows);",
+      this.vertexReceivers ? "  vEcho = texture2D(uEchoLevels, echoUv).r;" : "  vEchoUv = echoUv;",
       "  gl_Position = project(vWorld);",
       "  gl_Position.z -= 0.000002 * gl_Position.w;",
       "}",
@@ -119,10 +124,11 @@ class EchoSurfaceNormals {
       "uniform sampler2D uEdgeMap, uEchoLevels;",
       "uniform vec3 uTint;",
       "varying vec3 vWorld;",
-      "varying vec2 vUv, vEchoUv;",
+      "varying vec2 vUv;",
+      projectedEcho,
       echoMenuScanFragment,
       "void main() {",
-      "  float echo = texture2D(uEchoLevels, vEchoUv).r;",
+      this.vertexReceivers ? "  float echo = vEcho;" : "  float echo = texture2D(uEchoLevels, vEchoUv).r;",
       "  float sense = uSenseStrength * max(0.0, 1.0 - length(vWorld - uSense.xyz) / uSense.w);",
       "  float edge = texture2D(uEdgeMap, vUv).r;",
       "  float light = max(max(echo, sense), menuLight(vWorld));",
@@ -210,7 +216,7 @@ class EchoSurfaceNormals {
     gl.enableVertexAttribArray(this.sample);
     gl.vertexAttribPointer(this.position, 3, compact ? gl.SHORT : gl.FLOAT, false, this.stride, 0);
     gl.vertexAttribPointer(this.uv, 2, gl.SHORT, false, this.stride, compact ? 6 : 12);
-    gl.vertexAttribPointer(this.sample, 1, gl.UNSIGNED_SHORT, false, this.stride, compact ? 10 : 16);
+    gl.vertexAttribPointer(this.sample, 1, gl.UNSIGNED_SHORT, false, this.stride, compact ? 10 : this.vertexReceivers ? 18 : 16);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
