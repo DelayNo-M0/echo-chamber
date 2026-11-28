@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <meta name="description" content="ECHO CHAMBER（回声暗室）是一款用声音短暂看见场景的第一人称网页游戏。">
+  <title>ECHO CHAMBER（回声暗室）</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="boot.js"></script>
+</head>
+<body>
+  <main aria-label="ECHO CHAMBER（回声暗室）">
+    <canvas id="world" aria-label="第一人称游戏画面"></canvas>
+    <canvas class="ending-water menu-water" id="menu-water" aria-hidden="true" hidden></canvas>
+    <p id="tutorial-caption" class="scene-caption" role="status"></p>
+    <div id="tutorial-fade" class="tutorial-fade" aria-hidden="true" hidden></div>
+
+    <section class="ending" id="ending" tabindex="-1" aria-label="通话结束" aria-keyshortcuts="Enter" hidden>
+      <div class="ending-card">
+        <canvas class="ending-water" id="ending-water" aria-hidden="true"></canvas>
+        <div class="ending-braille" id="ending-braille" aria-hidden="true"></div>
+        <p class="ending-ink" id="ending-ink" aria-hidden="true"><span lang="en">WELCOME BACK</span></p>
+      </div>
+    </section>
+
+    <section class="menu" id="menu" aria-labelledby="title" data-screen="home" hidden>
+      <div class="menu-layout">
+        <h1 id="title" tabindex="-1">ECHO CHAMBER<span class="menu-title-translation">（回声暗室）</span></h1>
+        <p id="result" class="menu-result" hidden></p>
+        <p id="notice" class="notice" role="status" hidden></p>
+        <p id="failure-caption" class="scene-caption" role="status" hidden>可以在设置中选择其他游戏难度</p>
+
+        <div class="debrief" id="debrief" hidden>
+          <section aria-labelledby="badges-heading">
+            <h2 id="badges-heading">本轮解锁</h2>
+            <ul id="debrief-badges" class="debrief-badges"></ul>
+          </section>
+          <section aria-labelledby="ranks-heading">
+            <h2 id="ranks-heading">个人排行榜</h2>
+            <div class="debrief-table">
+              <table aria-labelledby="ranks-heading">
+                <thead><tr><th scope="col">名次</th><th scope="col">用时</th><th scope="col">难度</th></tr></thead>
+                <tbody id="debrief-ranks"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <nav class="menu-actions" id="menu-actions" aria-label="菜单">
+          <button id="menu-tutorial" type="button">教程</button>
+          <button id="primary" type="button" disabled aria-describedby="tutorial-lock">
+            <span id="primary-label">开始游戏</span><small id="tutorial-lock">完成教程后解锁</small>
+          </button>
+          <button id="menu-settings" type="button">设置</button>
+          <button id="menu-equipment" type="button">装备选择</button>
+          <button id="menu-achievements" type="button">成就</button>
+          <button id="restart" type="button" hidden>重新开始</button>
+          <button id="menu-leave" type="button" hidden>返回主界面</button>
+        </nav>
+
+        <div id="home-music">
+        <section class="menu-music" id="music-player" aria-label="音乐播放器" hidden>
+          <div class="music-now">
+            <span id="music-track" class="music-track" aria-live="polite"></span>
+            <div class="music-transport" role="group" aria-label="播放控制">
+              <button type="button" id="music-order" data-order="sequence" aria-label="播放顺序，顺序播放" title="顺序播放">
+                <svg class="music-order-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <g data-mode="sequence">
+                    <path d="M17 6H9a6 6 0 1 0 0 12h5a5 5 0 0 0 5-5M15 3.5 18 6l-3 2.5"/>
+                  </g>
+                  <g data-mode="shuffle">
+                    <path d="M4 6h2c5.5 0 6.5 12 12 12h2m-3-2.5 3 2.5-3 2.5M4 18h2c5.5 0 6.5-12 12-12h2m-3-2.5L20 6l-3 2.5"/>
+                  </g>
+                  <g data-mode="repeat">
+                    <path d="M17 6H9a6 6 0 1 0 0 12h5a5 5 0 0 0 5-5M15 3.5 18 6l-3 2.5M10.4 11.5l1.6-1.3V15"/>
+                  </g>
+                </svg>
+              </button>
+              <button type="button" data-music="previous" aria-label="上一首" title="上一首"><span class="music-icon music-previous" aria-hidden="true"></span></button>
+              <button type="button" data-music="toggle" aria-label="播放" title="播放"><span class="music-icon music-play" aria-hidden="true"></span></button>
+              <button type="button" data-music="next" aria-label="下一首" title="下一首"><span class="music-icon music-next" aria-hidden="true"></span></button>
+            </div>
+          </div>
+          <div class="music-seek">
+            <input id="music-position" type="range" min="0" max="0" step="0.25" value="0" aria-label="音乐进度" disabled>
+            <output id="music-time" for="music-position">0:00 / 0:00</output>
+          </div>
+          <div class="music-level">
+            <label for="music-volume">音乐音量</label>
+            <input id="music-volume" type="range" min="0" max="100" value="64">
+            <output id="music-volume-value" for="music-volume">64%</output>
+          </div>
+        </section>
+        </div>
+
+        <section class="menu-settings" id="settings-screen" aria-label="设置" hidden>
+          <div class="setting-row">
+            <span>难度</span>
+            <div class="text-choices" id="difficulty" role="group" aria-label="难度">
+              <button type="button" data-difficulty="easy" aria-pressed="false">简单</button>
+              <button type="button" data-difficulty="standard" aria-pressed="true">标准</button>
+              <button type="button" data-difficulty="hard" aria-pressed="false">困难</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>音效音量</span>
+            <div class="text-choices">
+              <button type="button" data-volume="-5" aria-label="降低音效音量">−</button>
+              <output id="volume" aria-live="polite">64%</output>
+              <button type="button" data-volume="5" aria-label="提高音效音量">＋</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span id="walkman-label">随身听</span>
+            <div class="text-choices" role="group" aria-labelledby="walkman-label">
+              <button type="button" data-walkman="off" aria-pressed="true">关闭</button>
+              <button type="button" data-walkman="on" aria-pressed="false">开启</button>
+            </div>
+          </div>
+          <div id="walkman-music"></div>
+          <div class="setting-row key-heading">
+            <span>键位绑定</span>
+            <button id="reset-bindings" type="button">恢复默认</button>
+          </div>
+          <div class="binding-list" id="binding-list"></div>
+          <div class="bind-capture" id="bind-capture" hidden>
+            <span id="bind-message" role="status">按新键，Esc 取消</span>
+            <div class="text-choices">
+              <button type="button" data-bind-mouse="Mouse0">左键</button>
+              <button type="button" data-bind-mouse="Mouse1">中键</button>
+              <button type="button" data-bind-mouse="Mouse2">右键</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="equipment-options" id="equipment-screen" aria-label="装备选择" hidden>
+          <button type="button" data-equipment="none" aria-pressed="true">无</button>
+          <button type="button" data-equipment="headphones" aria-pressed="false">降噪耳机</button>
+          <button type="button" data-equipment="mpx" aria-pressed="false">MPX</button>
+          <button type="button" data-equipment="suppressor" aria-pressed="false">抑制器 <span>未解锁</span></button>
+        </section>
+        <p id="equipment-detail" class="scene-caption" role="status" hidden></p>
+
+        <section class="menu-achievements" id="achievements-screen" aria-labelledby="title" hidden>
+          <p id="achievements-count" class="achievements-count"></p>
+          <ul id="achievement-list" class="achievement-list"></ul>
+        </section>
+
+        <button class="menu-back" id="menu-back" type="button" hidden>返回</button>
+      </div>
+    </section>
+
+    <section id="first-entry" class="first-entry-screen" aria-label="游玩提示" tabindex="-1" aria-busy="true">
+      <div class="first-entry-text">
+        <p>建议佩戴耳机游玩</p>
+        <p>建议关闭浏览器的手势功能</p>
+        <div id="launch-failure" hidden>
+          <p id="launch-error" role="alert"></p>
+          <button id="launch-retry" type="button">重新加载</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
+
