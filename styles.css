@@ -472,6 +472,17 @@ body {
 }
 
 #volume { min-width: 3.1em; text-align: center; font-variant-numeric: tabular-nums; }
+.view-options { margin-top: .7rem; }
+.view-options .setting-row { align-items: center; }
+.view-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3em;
+  align-items: center;
+  gap: .65rem;
+  width: min(100%, 13rem);
+}
+.view-option input { width: 100%; margin: 0; cursor: pointer; }
+.view-option output { text-align: end; font-variant-numeric: tabular-nums; }
 .key-heading { margin-top: .95rem; }
 .key-heading button { font-size: .85rem; }
 

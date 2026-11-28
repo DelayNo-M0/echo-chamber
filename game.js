@@ -223,7 +223,9 @@ class EchoGame {
     const dx = this.locked ? event.movementX || 0 : prior ? x - prior[0] : 0;
     const dy = this.locked ? event.movementY || 0 : prior ? y - prior[1] : 0;
     const {clamp} = EchoWorld;
-    this.turn(clamp(dx, -130, 130) * 0.00235, -clamp(dy, -130, 130) * 0.00235);
+    const view = this.ui.preferences.view;
+    const sensitivity = view ? (view.hipSensitivity + (view.aimSensitivity - view.hipSensitivity) * this.state.aim) / 100 : undefined;
+    this.turn(clamp(dx, -130, 130) * 0.00235, -clamp(dy, -130, 130) * 0.00235, sensitivity);
   }
 
   captureMouse() {
@@ -552,14 +554,16 @@ class EchoGame {
 
   playerView() {
     const state = this.state;
-    const {worldFov, aimedFov} = EchoWorld.tuning;
+    const view = this.ui.preferences.view;
+    const hipFov = view?.hipFov ?? EchoWorld.tuning.worldFov;
+    const aimFov = view?.aimFov ?? EchoWorld.tuning.aimedFov;
     const shotAge = EchoWeapons.shotAge(state.weapon, state.time);
     const kick = EchoWeapons.recoilAt(shotAge, state.aim, state.weapon);
     const execution = EchoCharacterMotion.executionAt(state.time - (state.execution?.start ?? -Infinity));
     const swing = Math.max(execution.weight, execution.lowered * 0.68);
     for (const axis of ["lift", "pitch", "yaw", "roll"]) kick[axis] *= 1 - execution.weight;
     const aim = state.aim;
-    const fov = worldFov + (aimedFov - worldFov) * aim * (1 - execution.lowered);
+    const fov = hipFov + (aimFov - hipFov) * aim * (1 - execution.lowered);
     const aspect = Math.max(1, this.canvas.clientWidth) / Math.max(1, this.canvas.clientHeight);
     const modelFov = EchoCharacterMotion.weaponFov(aim, aspect, state.weapon.name, execution);
     const motion = {time: state.time, step: state.viewTravel / 1.08, stride: state.viewStride, turn: state.viewTurn, shotAge,
@@ -567,9 +571,8 @@ class EchoGame {
     return {camera: this.camera(kick), kick, aim, swing, fov, modelFov, motion};
   }
 
-  turn(dx, dy) {
+  turn(dx, dy, sensitivity = 1 - this.state.aim * 0.42) {
     const state = this.state;
-    const sensitivity = 1 - state.aim * 0.42;
     const yaw = dx * sensitivity;
     state.yaw = (state.yaw + yaw) % (2 * Math.PI);
     state.pitch = EchoWorld.clamp(state.pitch + dy * sensitivity, -1.27, 1.27);

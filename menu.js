@@ -16,6 +16,12 @@ const echoKeyLabels = {
   ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Enter: "回车",
 };
 const echoSettingsKey = "echo-fps-settings-v1";
+const echoViewOptions = [
+  {key: "hipSensitivity", label: "腰射灵敏度", min: 10, max: 300, initial: 100, unit: "%"},
+  {key: "aimSensitivity", label: "举镜灵敏度", min: 10, max: 300, initial: 58, unit: "%"},
+  {key: "hipFov", label: "腰射垂直 FOV", min: 25, max: 100, initial: EchoWorld.tuning.worldFov, unit: "°"},
+  {key: "aimFov", label: "举镜垂直 FOV", min: 25, max: 100, initial: EchoWorld.tuning.aimedFov, unit: "°"},
+];
 const echoMenuTitles = {
   home: "ECHO CHAMBER", settings: "设置", equipment: "装备选择", achievements: "成就",
   paused: "已暂停", won: "拾取成功", lost: "撤离失败",
@@ -91,6 +97,7 @@ class EchoMenu {
       this.savePreferences();
     });
     this.firstEntry = document.getElementById("first-entry");
+    this.makeViewOptions();
     this.makeBindings();
     this.stage.addEventListener("click", (event) => {
       if (game.mode === "menu") {
@@ -135,6 +142,10 @@ class EchoMenu {
       const code = stored?.bindings?.[action];
       if (echoBindableInput.test(code) && (code !== "Escape" || action === "pause")) bindings[action] = code;
     }
+    const view = Object.fromEntries(echoViewOptions.map(({key, min, max, initial}) => {
+      const value = stored?.view?.[key];
+      return [key, Number.isFinite(value) ? Math.round(EchoWorld.clamp(value, min, max)) : initial];
+    }));
     return {
       difficulty: ["easy", "standard", "hard"].includes(stored?.difficulty) ? stored.difficulty : "standard",
       volume: Number.isFinite(stored?.volume) ? EchoWorld.clamp(stored.volume, 0, 100) : 64,
@@ -142,6 +153,7 @@ class EchoMenu {
       musicOrder: echoMusicOrders.includes(stored?.musicOrder) ? stored.musicOrder : "sequence",
       walkman: stored?.walkman === true,
       equipment: ["headphones", "mpx"].includes(stored?.equipment) ? stored.equipment : "none",
+      view,
       bindings: new Set(Object.values(bindings)).size === echoBindingRows.length ? bindings : {...echoDefaultBindings},
     };
   }
@@ -151,6 +163,41 @@ class EchoMenu {
       localStorage.setItem(echoSettingsKey, JSON.stringify(this.preferences));
     } catch {
       // The settings remain available for the current page session.
+    }
+  }
+
+  makeViewOptions() {
+    const group = document.getElementById("view-options");
+    if (!group) return;
+    for (const {key, label, min, max, unit} of echoViewOptions) {
+      const row = document.createElement("div");
+      row.className = "setting-row";
+      const name = document.createElement("label");
+      const control = document.createElement("div");
+      control.className = "view-option";
+      const input = document.createElement("input");
+      const value = document.createElement("output");
+      input.type = "range";
+      input.id = "view-" + key;
+      input.min = min;
+      input.max = max;
+      input.value = this.preferences.view[key];
+      name.htmlFor = input.id;
+      name.textContent = label;
+      value.setAttribute("for", input.id);
+      const showValue = () => {
+        value.value = input.value + unit;
+        input.setAttribute("aria-valuetext", value.value);
+      };
+      showValue();
+      input.addEventListener("input", () => {
+        this.preferences.view[key] = input.valueAsNumber;
+        showValue();
+        this.savePreferences();
+      });
+      control.append(input, value);
+      row.append(name, control);
+      group.append(row);
     }
   }
 
