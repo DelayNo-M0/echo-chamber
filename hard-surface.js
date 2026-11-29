@@ -2,23 +2,31 @@
 
 class EchoHardSurface {
   constructor(renderer) {
-    const gl = renderer.gl;
     this.renderer = renderer;
-    this.gl = gl;
+    this.gl = renderer.gl;
     this.buffers = new WeakMap();
     this.cpuMeshes = new WeakMap();
     this.scale = 1 / (globalThis.ECHO_CHARACTER_MOTION?.quantize ?? 8192);
-    this.program = renderer.linkProgram([
+    this.solidShader = this.makeShader(false);
+  }
+
+  makeShader(detail) {
+    const {gl, renderer} = this;
+    const uv = detail ? "varying mediump vec2 vDetailUV;" : "";
+    const program = renderer.linkProgram([
       "attribute vec3 aLocal, aNormal;",
       "attribute float aSlide;",
+      detail ? "attribute vec2 aDetailUV;" : "",
       "uniform mat3 uMount;",
       "uniform vec3 uOrigin, uSlide;",
       "uniform float uScale;",
       "uniform mediump float uOutline;",
       "uniform vec2 uPixel;",
       "varying mediump vec3 vNormal, vWorld, vView;",
+      uv,
       echoProjection,
       "void main() {",
+      detail ? "  vDetailUV = aDetailUV;" : "",
       "  vWorld = uOrigin + uMount * (aLocal * uScale + aSlide * uSlide);",
       "  vNormal = uMount * aNormal;",
       "  vView = uEye - vWorld;",
@@ -37,6 +45,8 @@ class EchoHardSurface {
       "uniform vec2 uPulse;",
       "uniform float uLight, uOpacity, uMetal, uOutline;",
       "varying mediump vec3 vNormal, vWorld, vView;",
+      uv,
+      detail ? "uniform sampler2D uDetailMask; uniform float uDetailStrength;" : "",
       "void main() {",
       "  if (uWhiteWave.w >= 0.0) {",
       "    float amount = smoothstep(-1.08, 0.20, uWhiteWave.w - length(vWorld - uWhiteWave.xyz));",
@@ -60,25 +70,36 @@ class EchoHardSurface {
       "  float brightness = 0.68 + 0.52 * uLight;",
       "  vec3 paint = uTint * (0.048 + 0.20 * diffuse + 0.041 * rim);",
       "  vec3 steel = mix(uTint * 0.43, vec3(0.54, 0.68, 0.82), 0.55) * specular * mix(0.07, 0.25, uMetal);",
-      "  gl_FragColor = vec4((paint + steel) * brightness, uOpacity);",
+      "  vec3 shade = (paint + steel) * brightness;",
+      detail ? "  if (uDetailStrength > 0.0 && max(vDetailUV.x, vDetailUV.y) > 0.0) {\n" +
+        "    shade += uTint * texture2D(uDetailMask, vDetailUV).r * uDetailStrength;\n  }" : "",
+      "  gl_FragColor = vec4(shade, uOpacity);",
       "}",
     ].join("\n"));
-    this.attributes = ["aLocal", "aNormal", "aSlide"].map((name) => gl.getAttribLocation(this.program, name));
-    this.uniforms = renderer.findUniforms(this.program, [...echoCameraUniforms, "Mount", "Origin", "Slide", "Scale", "Outline",
-      "Pixel", "Tint", "Key", "GripA", "GripB", "WhiteWave", "Pulse", "Light", "Opacity", "Metal"]);
+    const names = [...echoCameraUniforms, "Mount", "Origin", "Slide", "Scale", "Outline",
+      "Pixel", "Tint", "Key", "GripA", "GripB", "WhiteWave", "Pulse", "Light", "Opacity", "Metal"];
+    if (detail) names.push("DetailMask", "DetailStrength");
+    return {program, uniforms: renderer.findUniforms(program, names),
+      attributes: ["aLocal", "aNormal", "aSlide"].map((name) => gl.getAttribLocation(program, name)),
+      detailUV: detail ? gl.getAttribLocation(program, "aDetailUV") : -1};
   }
 
   upload(mesh) {
     if (!this.buffers.has(mesh)) {
       const gl = this.gl;
-      const parts = mesh.hardSurface().map(({attributes, indices}) => {
+      const parts = mesh.hardSurface().map(({attributes, indices, uvs}) => {
         const vertices = gl.createBuffer();
         const triangles = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
         gl.bufferData(gl.ARRAY_BUFFER, attributes, gl.STATIC_DRAW);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, triangles);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-        return {vertices, triangles, count: indices.length};
+        const textureCoordinates = uvs ? gl.createBuffer() : null;
+        if (textureCoordinates) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, textureCoordinates);
+          gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
+        }
+        return {vertices, triangles, textureCoordinates, count: indices.length};
       });
       this.buffers.set(mesh, parts);
     }
@@ -103,15 +124,21 @@ class EchoHardSurface {
     return this.cpuMeshes.get(mesh);
   }
 
-  draw(entries, camera, fov, width, height, {outline = false, pulse = null, flash = null} = {}) {
+  draw(entries, camera, fov, width, height, {outline = false, pulse = null, flash = null, detailMask = null} = {}) {
     if (!entries.length) return;
     const gl = this.gl;
-    const u = this.uniforms;
+    const {program, attributes, detailUV, uniforms: u} =
+      detailMask ? (this.detailShader ??= this.makeShader(true)) : this.solidShader;
     const {add, scale, unit} = EchoWorld;
     const lens = 1 / Math.tan(fov * Math.PI / 360);
     const key = unit(add(add(scale(camera.right, 0.48), scale(camera.up, 0.76)), scale(camera.forward, -0.44)));
     const origin = flash ? flash.origin : [0, 0, 0];
-    gl.useProgram(this.program);
+    gl.useProgram(program);
+    if (detailMask) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, detailMask);
+      gl.uniform1i(u.DetailMask, 0);
+    }
     this.renderer.setCamera(u, camera, lens * height / width, lens);
     gl.uniform1f(u.Scale, this.scale);
     gl.uniform1f(u.Outline, Number(outline));
@@ -134,8 +161,8 @@ class EchoHardSurface {
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(1, 1);
     }
-    const [position, normal, slide] = this.attributes;
-    for (const index of this.attributes) gl.enableVertexAttribArray(index);
+    const [position, normal, slide] = attributes;
+    for (const index of attributes) gl.enableVertexAttribArray(index);
     for (const {body, alpha} of entries) {
       if (outline && alpha <= 0.012 && !pulse) continue;
       const opacity = flash ? 1 : body.viewOpacity ?? 1;
@@ -162,10 +189,20 @@ class EchoHardSurface {
         gl.vertexAttribPointer(position, 3, gl.SHORT, false, 14, 0);
         gl.vertexAttribPointer(normal, 3, gl.SHORT, true, 14, 6);
         gl.vertexAttribPointer(slide, 1, gl.SHORT, true, 14, 12);
+        if (detailMask) {
+          const coordinates = part.textureCoordinates;
+          gl.uniform1f(u.DetailStrength, coordinates ? 0.52 : 0);
+          if (coordinates) {
+            gl.enableVertexAttribArray(detailUV);
+            gl.bindBuffer(gl.ARRAY_BUFFER, coordinates);
+            gl.vertexAttribPointer(detailUV, 2, gl.UNSIGNED_SHORT, true, 0, 0);
+          } else gl.disableVertexAttribArray(detailUV);
+        }
         gl.drawElements(gl.TRIANGLES, part.count, gl.UNSIGNED_SHORT, 0);
       }
     }
-    for (const index of this.attributes) gl.disableVertexAttribArray(index);
+    for (const index of attributes) gl.disableVertexAttribArray(index);
+    if (detailMask) gl.disableVertexAttribArray(detailUV);
     gl.disable(gl.CULL_FACE);
     gl.frontFace(gl.CCW);
     gl.cullFace(gl.BACK);

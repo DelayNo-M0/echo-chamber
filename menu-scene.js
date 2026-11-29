@@ -3,6 +3,9 @@
 const echoMenuHomeCamera = [4.85, 1.72, -7.98, 0.67, -0.20, 57];
 const echoMenuEquipmentCamera = [8.62, 1.36, -6.36, 0.17, -0.32, 43];
 const echoMenuPulseTint = [0.26, 0.38, 0.44];
+const echoMenuWallTint = [0.205, 0.255, 0.285];
+const echoMenuCacheScale = 1.5;
+const echoMenuMusicLight = beat => 2.10 * Math.max(0, beat) ** .67;
 
 class EchoMenuScene {
   constructor(renderer) {
@@ -18,10 +21,16 @@ class EchoMenuScene {
     this.lastFrame = null;
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     this.roomProgram();
+    this.prepareMusicRoom();
     this.equipment = {mpx: this.prepareWeaponPreview()};
     for (const [name, batches] of Object.entries(globalThis.ECHO_MENU_EQUIPMENT ?? {})) {
       this.equipment[name] = this.prepareGearPreview(batches);
     }
+    const headphoneLines = globalThis.ECHO_HEADPHONE_NORMAL_LINES;
+    if (headphoneLines) echoLineMaskTexture(gl, headphoneLines).then((texture) => {
+      this.headphoneMask = texture;
+      this.lastFrame = null;
+    });
     const visibleEdges = renderer.mapSegments.filter(({body}) => !body.equipmentProp);
     const propEdges = renderer.mapSegments.filter(({body}) => body.equipmentProp);
     const edges = new Float32Array(renderer.mapSegments.length * 6);
@@ -46,7 +55,10 @@ class EchoMenuScene {
 
   warmHome() {
     const {camera, fov} = this.view();
-    this.render(camera, fov, this.renderer.resizeCanvas(), 0, null, [0, 0, 0], 0.13, [], 0);
+    const size = this.renderer.resizeCanvas();
+    if (!this.drawMusicRoom(camera, fov, size, 0, .13)) {
+      this.render(camera, fov, size, 0, null, [0, 0, 0], .13, [], 0);
+    }
     this.renderer.draw(null, [], [], 0);
   }
 
@@ -54,9 +66,10 @@ class EchoMenuScene {
     const {add, sub, cross, unit} = EchoWorld;
     const positionScale = 1 / (10000 * this.renderer.hardSurface.scale);
     const surfaces = [];
-    for (const {vertices} of batches) {
+    for (const {vertices, uvs} of batches) {
       const raw = echoDecodeBytes(vertices);
       const points = new Int16Array(raw.buffer);
+      const coordinates = uvs ? new Uint16Array(echoDecodeBytes(uvs).buffer) : null;
       const normalAt = new Map();
       const point = (i) => [points[i], points[i + 1], points[i + 2]];
       const keyAt = (i) => point(i).join(",");
@@ -85,7 +98,8 @@ class EchoMenuScene {
           indices[i + 1] = i + 2;
           indices[i + 2] = i + 1;
         }
-        surfaces.push({attributes, indices});
+        const uvStart = start * 2 / 3;
+        surfaces.push({attributes, indices, uvs: coordinates?.subarray(uvStart, uvStart + count * 2)});
       }
     }
     const frame = EchoWorld.camera([9.18, 0.822, -5.25], 0, 0);
@@ -108,7 +122,7 @@ class EchoMenuScene {
       "varying mediump vec3 vWorld, vView;",
       "uniform vec3 uTint, uHover;",
       "uniform vec2 uInverseSize;",
-      "uniform float uEdge, uAmbient, uBeat, uAspect;",
+      "uniform float uEdge, uAmbient, uMusicLight, uCapture, uAspect;",
       echoMenuScanFragment,
       "void main() {",
       "  vec2 screen = gl_FragCoord.xy * uInverseSize - uHover.xy;",
@@ -117,7 +131,10 @@ class EchoMenuScene {
       "  vec3 direction = vView;",
       "  float fog = exp(-max(0.0, length(direction) - 0.7) * 0.135);",
       "  if (uEdge > 0.5) {",
-      "    gl_FragColor = vec4(uTint * (0.30 + 0.70 * fog) * min(1.7, reveal + 1.26 * uBeat + 1.26 * scan), 1.0);",
+      "    float visibleLine = (0.30 + 0.70 * fog) * min(1.7, reveal + 1.26 * scan);",
+      "    float musicLine = 0.51 + 0.49 * fog;",
+      `    if (uCapture > 0.5) gl_FragColor = vec4(0.0, visibleLine / ${echoMenuCacheScale}, musicLine, 1.0);`,
+      "    else gl_FragColor = vec4(uTint * min(2.26, visibleLine + musicLine * uMusicLight), 1.0);",
       "    return;",
       "  }",
       derivatives ?
@@ -127,13 +144,88 @@ class EchoMenuScene {
         "  float weight = max(0.0, dot(normal, normalize(vec3(-0.35, 0.82, -0.45))));\n" +
         "  float rim = pow(1.0 - clamp(dot(normal, normalize(direction)), 0.0, 1.0), 2.5);" :
         "  float weight = 0.70;\n  float rim = 0.20;",
-      "  vec3 shaded = uTint * (0.24 + 0.66 * weight + 0.26 * rim);",
-      "  gl_FragColor = vec4(shaded * (0.29 + 0.71 * fog) * min(1.25, reveal + 0.64 * scan), 1.0);",
+      "  float surface = (0.24 + 0.66 * weight + 0.26 * rim) * (0.29 + 0.71 * fog) * min(1.25, reveal + 0.64 * scan);",
+      `  if (uCapture > 0.5) gl_FragColor = vec4(surface / ${echoMenuCacheScale}, 0.0, 0.0, 1.0);`,
+      "  else gl_FragColor = vec4(uTint * surface, 1.0);",
       "}",
     ].join("\n"));
     this.room = {program, position: gl.getAttribLocation(program, "aPosition"),
       uniforms: renderer.findUniforms(program,
-        [...echoCameraUniforms, "Origin", "Tint", "Edge", "Ambient", "Hover", "InverseSize", "Beat", "Aspect", "MenuScans[0]"])};
+        [...echoCameraUniforms, "Origin", "Tint", "Edge", "Ambient", "Hover", "InverseSize", "MusicLight", "Capture", "Aspect", "MenuScans[0]"])};
+  }
+
+  prepareMusicRoom() {
+    const {gl, renderer} = this;
+    const program = renderer.linkProgram(
+      "attribute vec2 aCorner; void main() { gl_Position = vec4(aCorner, 0.0, 1.0); }",
+      [
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH",
+        "precision highp float;",
+        "#else",
+        "precision mediump float;",
+        "#endif",
+        "uniform sampler2D uRoom;",
+        "uniform vec2 uInverseSize;",
+        "uniform vec3 uWalls, uLines;",
+        "uniform float uMusicLight;",
+        "void main() {",
+        "  vec3 room = texture2D(uRoom, gl_FragCoord.xy * uInverseSize).rgb;",
+        `  vec3 surface = uWalls * (room.r * ${echoMenuCacheScale});`,
+        `  float line = min(2.26, room.g * ${echoMenuCacheScale} + room.b * uMusicLight);`,
+        "  gl_FragColor = vec4(surface + uLines * line, 1.0);",
+        "}",
+      ].join("\n"));
+    const texture = gl.createTexture();
+    if (texture) {
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    this.musicRoom = {program, texture, width: 0, height: 0, key: null,
+      corner: gl.getAttribLocation(program, "aCorner"),
+      limit: gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision ? renderer.hearingPass.limit : 1024,
+      uniforms: renderer.findUniforms(program, ["Room", "InverseSize", "Walls", "Lines", "MusicLight"])};
+  }
+
+  drawMusicRoom(camera, fov, size, ambient, beat) {
+    const {renderer, gl, musicRoom} = this;
+    const {width, height} = size;
+    if (width > musicRoom.limit || height > musicRoom.limit || !musicRoom.texture) return false;
+    const key = [width, height, ambient, ...this.parallax].join("/");
+    if (key !== musicRoom.key) {
+      // The resolved buffer stores wall shading, dim outlines, and beat response in RGB.
+      this.render(camera, fov, size, ambient, null, [0, 0, 0], 0, [], 0, true);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, musicRoom.texture);
+      if (width !== musicRoom.width || height !== musicRoom.height) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, width, height, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
+        musicRoom.width = width;
+        musicRoom.height = height;
+      }
+      gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+      musicRoom.key = key;
+    }
+    const {uniforms, corner} = musicRoom;
+    gl.useProgram(musicRoom.program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, musicRoom.texture);
+    gl.uniform1i(uniforms.Room, 0);
+    gl.uniform2f(uniforms.InverseSize, 1 / width, 1 / height);
+    gl.uniform1f(uniforms.MusicLight, echoMenuMusicLight(beat));
+    gl.uniform3fv(uniforms.Walls, echoMenuWallTint);
+    gl.uniform3fv(uniforms.Lines, echoMenuPulseTint);
+    gl.bindBuffer(gl.ARRAY_BUFFER, renderer.hearingPass.corners);
+    gl.enableVertexAttribArray(corner);
+    gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disableVertexAttribArray(corner);
+    gl.enable(gl.DEPTH_TEST);
+    renderer.black = false;
+    return true;
   }
 
   clearPointer() {
@@ -150,6 +242,7 @@ class EchoMenuScene {
     this.scans.length = 0;
     this.lastView = null;
     this.lastFrame = null;
+    this.musicRoom.key = null;
   }
 
   track(event, click = false) {
@@ -207,7 +300,7 @@ class EchoMenuScene {
     return {camera, fov};
   }
 
-  draw(dt, page, preview) {
+  draw(dt, page, preview, beat = this.music?.pulse() ?? 0) {
     const time = performance.now() / 1000;
     this.scans = this.scans.filter(({expires}) => time < expires);
     const target = Number(page === "equipment");
@@ -223,7 +316,6 @@ class EchoMenuScene {
 
     const {camera, fov} = this.view();
     this.lastView = {camera, fov};
-    const beat = this.music?.pulse() ?? 0;
     const input = this.lastInput;
     const fade = active && input ? Math.max(0, 1 - (time - input.time) / 0.95) ** 1.5 : 0;
     const hover = [input?.x ?? 0, input?.y ?? 0, 0.73 * fade];
@@ -240,6 +332,9 @@ class EchoMenuScene {
       size.width, size.height].join("/");
     if (!this.scans.length && stamp === this.lastFrame && !this.renderer.black) return;
     this.lastFrame = stamp;
+    const settled = target === 0 && this.flight === 0 && !fade && !this.scans.length &&
+      this.parallax.every((position, axis) => position === (active && !reduced ? this.pointer[axis] : 0));
+    if (settled && this.drawMusicRoom(camera, fov, size, ambient, beat)) return;
     this.render(camera, fov, size, ambient, this.flight > 0.62 ? preview : null, hover, beat,
       this.renderer.waveLights(this.scans, time), time);
   }
@@ -252,7 +347,7 @@ class EchoMenuScene {
     this.render(camera, fov, size, 0.78, null, [0, 0, 0], 0, [], 0);
   }
 
-  render(camera, fov, {width, height}, ambient, equipment, hover, beat, lights, time) {
+  render(camera, fov, {width, height}, ambient, equipment, hover, beat, lights, time, capture = false) {
     const {renderer, gl, room} = this;
     const lens = 1 / Math.tan(fov * Math.PI / 360);
     renderer.black = false;
@@ -266,7 +361,8 @@ class EchoMenuScene {
     gl.uniform2f(room.uniforms.InverseSize, 1 / width, 1 / height);
     gl.uniform1f(room.uniforms.Ambient, ambient);
     gl.uniform3fv(room.uniforms.Hover, hover);
-    gl.uniform1f(room.uniforms.Beat, beat);
+    gl.uniform1f(room.uniforms.MusicLight, echoMenuMusicLight(beat));
+    gl.uniform1f(room.uniforms.Capture, Number(capture));
     const hideProps = Boolean(equipment);
     const scans = hideProps ? [] : lights.map(({wave, elapsed}) => [...wave.field.source, elapsed]);
     renderer.setMenuScans(room.uniforms["MenuScans[0]"], scans);
@@ -281,12 +377,11 @@ class EchoMenuScene {
     };
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1, 1);
-    const walls = [0.205, 0.255, 0.285];
     const visible = renderer.visibleSphere(camera, fov, width / height);
     for (const {first, count, center, radius, equipmentProp} of renderer.depthBatches) {
-      if (visible(center, radius) && !(hideProps && equipmentProp)) draw(renderer.depthBuffer, count, gl.TRIANGLES, walls, first);
+      if (visible(center, radius) && !(hideProps && equipmentProp)) draw(renderer.depthBuffer, count, gl.TRIANGLES, echoMenuWallTint, first);
     }
-    if (renderer.activeDepth.length) draw(renderer.solidBuffer, renderer.activeDepth.length / 3, gl.TRIANGLES, walls);
+    if (renderer.activeDepth.length) draw(renderer.solidBuffer, renderer.activeDepth.length / 3, gl.TRIANGLES, echoMenuWallTint);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.depthMask(false);
     draw(this.edges, hideProps ? this.equipmentEdgeCount : this.edgeCount, gl.LINES, echoMenuPulseTint);
@@ -294,7 +389,8 @@ class EchoMenuScene {
     gl.disableVertexAttribArray(room.position);
     const preview = this.equipment[equipment];
     if (preview) {
-      renderer.hardSurface.draw(preview, camera, fov, width, height);
+      const detailMask = equipment === "headphones" ? this.headphoneMask : null;
+      renderer.hardSurface.draw(preview, camera, fov, width, height, {detailMask});
       renderer.hardSurface.draw(preview, camera, fov, width, height, {outline: true});
     }
     if (scans.length) {

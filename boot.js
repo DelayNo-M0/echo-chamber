@@ -29,7 +29,7 @@ async function startEcho() {
     await Promise.all([normals, ...assets.map((name) => loadGameScript(name + ".js"))]);
     const engine = [
       "world", "media-audio", "acoustics", "water", "hit-stains", "character-motion", "surface-normals", "hard-surface",
-      "renderer", "weapons", "casings", "hearing", "cover", "ending", "menu-music", "menu-scene", "menu", "progress", "tutorial", "game",
+      "renderer", "weapons", "casings", "hearing", "cover", "ending", "menu-music", "menu-scene", "menu-effects", "menu", "progress", "tutorial", "game",
     ];
     await Promise.all(engine.map((name) => loadGameScript(name + ".js", true)));
     const game = await initializeEchoGame();

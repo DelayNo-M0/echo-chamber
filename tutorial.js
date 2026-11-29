@@ -16,14 +16,14 @@ const echoTutorialLayout = {
   ],
   triggerX: 2.55,
   triggerZ: [6.1, 9.64],
-  singleShotRange: 5.2,
+  // The marked line in the Blender +X/+Y top view.
+  hitLine: {x: 8.53, minZ: 4.22, maxZ: 12},
   hitLockTime: 1,
   hitTurnTime: 0.32,
   walls: [
     EchoWorld.box("wall", [-3.81, 1.75, 5.53], [8.62, 3.5, 0.05], false),
     EchoWorld.box("wall", [8.30, 1.75, -0.49], [1.24, 3.5, 0.05], false),
   ],
-  // Follow the marked corridor, bending through the opening in the glass partition.
   floorPath: [
     [14.72, 0.027, 7.11], [12.5, 0.027, 7.41], [2.59, 0.027, 7.40],
     [1.39, 0.027, 6.78], [0.23, 0.027, 6.78], [-0.62, 0.027, 7.55], [-8.65, 0.027, 8.33],
@@ -59,6 +59,7 @@ class EchoTutorial {
     this.wallNotice = null;
     this.barrage = "waiting";
     this.hitAt = Infinity;
+    this.shotQueued = false;
     this.closing = false;
   }
 
@@ -82,6 +83,15 @@ class EchoTutorial {
     const cycle = age % 3;
     if (cycle < 0 || cycle >= 1.36) return null;
     return {path: echoTutorialLayout.floorPath, age: cycle};
+  }
+
+  crossHitLine(from, to) {
+    if (this.shotQueued || Number.isFinite(this.hitAt)) return;
+    const {x, minZ, maxZ} = echoTutorialLayout.hitLine;
+    if ((from[0] > x) === (to[0] > x)) return;
+    const fraction = (x - from[0]) / (to[0] - from[0]);
+    const z = from[2] + (to[2] - from[2]) * fraction;
+    if (z >= minZ && z <= maxZ) this.shotQueued = true;
   }
 
   floorKeys() {
@@ -125,7 +135,7 @@ class EchoTutorial {
   update(patrol) {
     if (!patrol.alive) return;
     if (patrol.lessonRole === "overload") this.updateBarrage(patrol);
-    else this.updateSingleShot(patrol);
+    else if (this.shotQueued) this.updateSingleShot(patrol);
   }
 
   updateBarrage(patrol) {
@@ -162,17 +172,15 @@ class EchoTutorial {
   }
 
   updateSingleShot(patrol) {
-    if (Number.isFinite(this.hitAt)) return;
     const {game} = this;
     const {time, position, yaw, pitch} = game.state;
-    const {distance, blocked, unit, sub, clamp} = EchoWorld;
-    if (distance(position, patrol.position) > echoTutorialLayout.singleShotRange) return;
+    const {distance, unit, sub, clamp} = EchoWorld;
     const [x, , z] = patrol.position;
-    const torso = [position[0], 1.24, position[2]];
-    patrol.yaw = Math.atan2(torso[0] - x, torso[2] - z);
+    const target = [position[0], 1.24, position[2]];
+    patrol.yaw = Math.atan2(target[0] - x, target[2] - z);
     const {muzzle, frame} = this.shotPose(patrol, time);
-    const target = blocked(muzzle, torso) ? game.leanView().position : torso;
-    if (blocked(muzzle, target) || !EchoWeapons.fire(patrol.weapon, time)) return;
+    if (!EchoWeapons.fire(patrol.weapon, time)) return;
+    this.shotQueued = false;
     this.hitAt = time;
     this.say(echoTutorialText.hit, time, true);
     patrol.lastShot = time;

@@ -131,7 +131,7 @@ class EchoAcoustics {
         costs = this.distancesFromNodes(source, occlusion);
         EchoWorld.shortestRoutes(costs, links);
       }
-      const finalLegs = typeof knownLegs === "function" ? knownLegs() : knownLegs || this.distancesFromNodes(target, occlusion);
+      const finalLegs = typeof knownLegs === "function" ? knownLegs(occlusion) : knownLegs || this.distancesFromNodes(target, occlusion);
       let best = Infinity;
       let lastNode = -1;
       for (let i = 0; i < nodes.length; i += 1) {
@@ -557,7 +557,8 @@ const EchoAudio = (() => {
       }
     }
 
-    play(name, {gain = 1, delay = 0, cutoff = 16000, at = null, room = null, wet = 0.44, playbackRate = 1, take} = {}) {
+    play(name, {gain = 1, delay = 0, cutoff = 16000, at = null, room = null, wet = 0.44, playbackRate = 1, take,
+      dryPanners} = {}) {
       const version = this.takeFor(name, take);
       if (this.media) {
         this.media.play(name, {gain, delay, cutoff, at, room, playbackRate, take: version});
@@ -580,27 +581,38 @@ const EchoAudio = (() => {
       filter.connect(level);
 
       const nodes = [src, filter, level];
+      const destination = gunLayers.has(name) ? this.gunBus : this.sceneFilter;
       let output = level;
+      let shared = null;
       if (at) {
-        const panner = this.ctx.createPanner();
-        try {
-          panner.panningModel = "HRTF";
-        } catch {
-          panner.panningModel = "equalpower";
-        }
-        panner.rolloffFactor = 0;
-        if (panner.positionX) {
-          panner.positionX.value = at[0];
-          panner.positionY.value = at[1];
-          panner.positionZ.value = -at[2];
+        shared = dryPanners?.get(at);
+        if (shared) {
+          output = shared.node;
         } else {
-          panner.setPosition(at[0], at[1], -at[2]);
+          const panner = this.ctx.createPanner();
+          try {
+            panner.panningModel = "HRTF";
+          } catch {
+            panner.panningModel = "equalpower";
+          }
+          panner.rolloffFactor = 0;
+          if (panner.positionX) {
+            panner.positionX.value = at[0];
+            panner.positionY.value = at[1];
+            panner.positionZ.value = -at[2];
+          } else {
+            panner.setPosition(at[0], at[1], -at[2]);
+          }
+          if (dryPanners) {
+            shared = {node: panner, voices: 0};
+            dryPanners.set(at, shared);
+          } else nodes.push(panner);
+          output = panner;
+          output.connect(destination);
         }
-        level.connect(panner);
-        output = panner;
-        nodes.push(panner);
-      }
-      output.connect(gunLayers.has(name) ? this.gunBus : this.sceneFilter);
+        if (shared) shared.voices += 1;
+        level.connect(output);
+      } else output.connect(destination);
 
       if (room && this.reverb.has(room)) {
         const send = this.ctx.createGain();
@@ -614,6 +626,7 @@ const EchoAudio = (() => {
       src.onended = () => {
         this.live.delete(src);
         nodes.forEach((node) => node.disconnect());
+        if (shared && --shared.voices === 0) shared.node.disconnect();
       };
       const atTime = this.ctx.currentTime + delay;
       if ((name === "actorImpact" || name === "executionImpact") && gain >= 0.16) {
@@ -638,8 +651,10 @@ const EchoAudio = (() => {
       const cutoff = 3200 + 12800 * Math.exp(-meters / 13);
       this.spatial(name, field, acoustics, listener, {reference, room, path, take, wet: 1.14, cutoff});
       if (!this.media) {
+        // The supplemental layers share the same dry output and acoustic position.
+        const dryPanners = new Map();
         for (const [layer, settings] of Object.entries(gunLayersBySound[name])) {
-          this.spatial(layer, field, acoustics, listener, {reference, path, take, cutoff, ...settings});
+          this.spatial(layer, field, acoustics, listener, {reference, path, take, cutoff, dryPanners, ...settings});
         }
       }
       this.spatial(profile.tail, field, acoustics, listener,

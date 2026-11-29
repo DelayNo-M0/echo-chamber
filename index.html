@@ -53,8 +53,8 @@
           <button id="primary" type="button" disabled aria-describedby="tutorial-lock">
             <span id="primary-label">开始游戏</span><small id="tutorial-lock">完成教程后解锁</small>
           </button>
-          <button id="menu-settings" type="button">设置</button>
           <button id="menu-equipment" type="button">装备选择</button>
+          <button id="menu-settings" type="button">设置</button>
           <button id="menu-achievements" type="button">成就</button>
           <button id="restart" type="button" hidden>重新开始</button>
           <button id="menu-leave" type="button" hidden>返回主界面</button>
@@ -63,7 +63,7 @@
         <div id="home-music">
         <section class="menu-music" id="music-player" aria-label="音乐播放器" hidden>
           <div class="music-now">
-            <span id="music-track" class="music-track" aria-live="polite"></span>
+            <button type="button" id="music-track" class="music-track" aria-expanded="false" aria-controls="music-playlist"></button>
             <div class="music-transport" role="group" aria-label="播放控制">
               <button type="button" id="music-order" data-order="sequence" aria-label="播放顺序，顺序播放" title="顺序播放">
                 <svg class="music-order-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -93,6 +93,7 @@
             <input id="music-volume" type="range" min="0" max="100" value="64">
             <output id="music-volume-value" for="music-volume">64%</output>
           </div>
+          <p id="music-status" class="music-status" role="status" hidden></p>
         </section>
         </div>
 
@@ -152,6 +153,18 @@
 
         <button class="menu-back" id="menu-back" type="button" hidden>返回</button>
       </div>
+      <aside id="music-playlist" class="music-playlist" aria-label="播放列表" hidden>
+        <ul id="music-tracks" aria-label="曲目">
+          <li class="song-import">
+            <button type="button" id="music-import"><span class="song-card-face"><span class="song-card-title">添加自定义歌曲</span></span></button>
+          </li>
+        </ul>
+        <div id="walkman-playlist" hidden>
+          <div id="walkman-tracks" class="song-wheel" role="listbox" aria-label="随身听曲目" tabindex="0"></div>
+          <button type="button" id="walkman-import">添加自定义歌曲</button>
+        </div>
+        <input id="music-file" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac,.opus,.webm,.aif,.aiff" multiple hidden>
+      </aside>
     </section>
 
     <section id="first-entry" class="first-entry-screen" aria-label="游玩提示" tabindex="-1" aria-busy="true">

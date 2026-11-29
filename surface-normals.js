@@ -1,5 +1,27 @@
 "use strict";
 
+async function echoLineMaskTexture(gl, encoded) {
+  const image = new Image();
+  const loaded = new Promise((resolve) => {
+    image.onload = () => resolve(true);
+    image.onerror = () => resolve(false);
+  });
+  image.src = "data:image/png;base64," + encoded;
+  if (!(await loaded)) return null;
+  const texture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  return texture;
+}
+
 class EchoSurfaceNormals {
   constructor(renderer, data) {
     this.renderer = renderer;
@@ -141,39 +163,23 @@ class EchoSurfaceNormals {
   }
 
   async loadMask(name, encoded) {
-    const gl = this.gl;
-    const image = new Image();
-    const loaded = new Promise((resolve) => {
-      image.onload = () => resolve(true);
-      image.onerror = () => resolve(false);
-    });
-    image.src = "data:image/png;base64," + encoded;
-    if (await loaded) {
-      const texture = gl.createTexture();
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.generateMipmap(gl.TEXTURE_2D);
-      this.edgeMasks.set(name, texture);
-    } else console.warn("Unable to load outline mask " + name);
+    const texture = await echoLineMaskTexture(this.gl, encoded);
+    if (texture) this.edgeMasks.set(name, texture);
+    else console.warn("Unable to load outline mask " + name);
   }
 
   echoLevels(lights, footPower) {
     this.levels.fill(0);
     for (const {wave, elapsed, fade, fromFoot} of lights) {
       if (!wave.surfaces) continue;
-      const {arrivals, strength} = wave.surfaces;
+      const {indices, arrivals, strength} = wave.surfaces;
       const gain = fromFoot ? footPower : 1;
-      for (let i = 0; i < arrivals.length; i += 1) {
-        if (elapsed < arrivals[i]) continue;
-        const alpha = this.renderer.glow(elapsed - arrivals[i], strength[i], wave.profile, fade) * gain;
-        this.levels[i] = Math.max(this.levels[i], Math.min(255, Math.round(alpha * 255)));
+      if (gain <= 0) continue;
+      for (let slot = 0; slot < indices.length; slot += 1) {
+        const index = indices[slot];
+        if (elapsed < arrivals[index]) continue;
+        const alpha = this.renderer.glow(elapsed - arrivals[index], strength[index], wave.profile, fade) * gain;
+        this.levels[index] = Math.max(this.levels[index], Math.min(255, Math.round(alpha * 255)));
       }
     }
   }

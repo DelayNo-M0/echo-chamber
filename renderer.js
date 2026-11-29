@@ -411,8 +411,10 @@ class EchoRenderer {
   }
 
   appendDepth(target, mesh) {
-    for (const face of mesh.triangles) {
-      for (const index of face) target.push(...mesh.vertices[index]);
+    const {vertices, triangles} = mesh;
+    for (const [i, j, k] of triangles) {
+      const a = vertices[i], b = vertices[j], c = vertices[k];
+      target.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     }
   }
 
@@ -575,6 +577,12 @@ class EchoRenderer {
       }
     });
     this.segmentBatches = Array.from(batches.values(), ({indices, bounds}) => ({indices, ...this.enclosingSphere(bounds)}));
+    this.segmentBatchIds = new Uint32Array(this.segments.length);
+    this.segmentLight = new Float64Array(this.segments.length);
+    this.visibleSegmentBatches = new Uint8Array(this.segmentBatches.length);
+    this.segmentBatches.forEach(({indices}, batch) => {
+      for (const index of indices) this.segmentBatchIds[index] = batch;
+    });
   }
 
   enclosingSphere(bounds) {
@@ -696,10 +704,17 @@ class EchoRenderer {
   sampleWave(samples, field, profile, routes) {
     const arrivals = new Float32Array(samples.length).fill(Infinity);
     const strength = new Float32Array(samples.length);
-    samples.forEach(({body, center, key, disabled, normal}, index) => {
-      if (disabled || (body && !EchoWorld.active(body)) || center[1] > (profile.groundHeight ?? Infinity)) return;
-      const straight = EchoWorld.distance(field.source, center);
-      if (straight > profile.range) return;
+    const indices = [];
+    const [x, y, z] = field.source;
+    const {range, speed, groundHeight = Infinity} = profile;
+    const rangeSquared = range * range;
+    for (let index = 0; index < samples.length; index += 1) {
+      const {body, center, key, disabled, normal} = samples[index];
+      if (disabled || (body && !EchoWorld.active(body)) || center[1] > groundHeight) continue;
+      const dx = x - center[0], dy = y - center[1], dz = z - center[2];
+      if (dx * dx + dy * dy + dz * dz > rangeSquared + 1e-9) continue;
+      const straight = Math.hypot(dx, dy, dz);
+      if (straight > range) continue;
       let path = routes.get(key);
       if (!path) {
         path = field.pathTo(center, () => this.cachedLegs(center, normal ? key : null), straight);
@@ -710,11 +725,12 @@ class EchoRenderer {
       }
       const traveled = path.direct ? straight : path.node < 0 ? Infinity :
         path.firstLeg + EchoWorld.distance(this.acoustics.nodes[path.node], center);
-      if (traveled > profile.range) return;
-      arrivals[index] = traveled / profile.speed;
+      if (traveled > range) continue;
+      arrivals[index] = traveled / speed;
       strength[index] = this.strength({distance: traveled, direct: path.direct}, profile);
-    });
-    return {arrivals, strength};
+      indices.push(index);
+    }
+    return {arrivals, strength, indices: Uint32Array.from(indices)};
   }
 
   cachedLegs(center, receiver = null) {
@@ -782,20 +798,31 @@ class EchoRenderer {
     return strength * leading * (0.88 * crest + tail);
   }
 
-  echoAt(point, waves, time) {
-    return this.lightAt(point, this.waveLights(waves, time));
-  }
-
   senseAt(point, sense) {
     return sense ? sense.strength * Math.max(0, 1 - EchoWorld.distance(point, sense.origin) / sense.range) : 0;
   }
 
   lightAt(point, lights) {
     let alpha = 0;
-    for (const {wave, elapsed, fade} of lights) {
-      const {profile} = wave;
-      if (point[1] > (profile.groundHeight ?? Infinity) || EchoWorld.distance(wave.field.source, point) > profile.range) continue;
-      const path = wave.field.pathTo(point);
+    let lastOcclusion, lastLegs;
+    const legsToPoint = (occlusion) => {
+      if (!lastLegs || occlusion !== lastOcclusion) {
+        lastOcclusion = occlusion;
+        lastLegs = this.acoustics.distancesFromNodes(point, occlusion);
+      }
+      return lastLegs;
+    };
+    for (let index = lights.length - 1; index >= 0; index -= 1) {
+      const {wave: {profile, field}, elapsed, fade} = lights[index];
+      if (point[1] > (profile.groundHeight ?? Infinity)) continue;
+      const straight = EchoWorld.distance(field.source, point);
+      if (straight > profile.range || elapsed < (straight - 1e-9) / profile.speed) continue;
+      if (fade !== null) {
+        // A route can't arrive any earlier or make this shot brighter than its direct path.
+        const ceiling = this.strength({distance: straight, direct: true}, profile) * fade;
+        if (ceiling + 1e-9 <= alpha) continue;
+      }
+      const path = field.pathTo(point, legsToPoint, straight);
       if (path.distance > profile.range) continue;
       alpha = Math.max(alpha, this.glow(elapsed - path.distance / profile.speed, this.strength(path, profile), profile, fade));
     }
@@ -803,7 +830,9 @@ class EchoRenderer {
   }
 
   appendLine(buffer, a, b, color, alpha, endAlpha = alpha) {
-    buffer.push(...a, ...color, Math.min(1, alpha), ...b, ...color, Math.min(1, endAlpha));
+    const [r, g, blue] = color;
+    buffer.push(a[0], a[1], a[2], r, g, blue, Math.min(1, alpha),
+      b[0], b[1], b[2], r, g, blue, Math.min(1, endAlpha));
   }
 
   appendTutorialGuide(buffer, {path, age}) {
@@ -895,24 +924,34 @@ class EchoRenderer {
 
   appendEnvironment(buffer, lights, time, footPower, sense, visible) {
     if (!lights.length && !sense) return;
-    const glow = (index) => {
-      const {from, to, body, center} = this.segments[index];
-      if (!EchoWorld.active(body) || body.role === "phone") return;
-      let alpha = this.senseAt(center, sense);
-      for (const {wave, elapsed, fade, fromFoot} of lights) {
-        const strength = wave.strength[index];
-        const age = elapsed - wave.arrivals[index];
-        if (!strength || age < 0) continue;
-        const brightness = fade === null ? this.glow(age, strength, wave.profile) : strength * fade;
-        alpha = Math.max(alpha, (fromFoot ? footPower : 1) * brightness);
+    const {segmentLight, segmentBatches, segmentBatchIds, visibleSegmentBatches, segments} = this;
+    segmentLight.fill(0);
+    segmentBatches.forEach(({center, radius}, batch) => {
+      visibleSegmentBatches[batch] = Number(!visible || visible(center, radius));
+    });
+    // Visit only the receivers each echo can reach, then emit each visible edge once.
+    for (const {wave, elapsed, fade, fromFoot} of lights) {
+      const multiplier = fromFoot ? footPower : 1;
+      if (multiplier <= 0) continue;
+      const {indices, arrivals, strength, profile} = wave;
+      for (let slot = 0; slot < indices.length; slot += 1) {
+        const index = indices[slot];
+        if (!visibleSegmentBatches[segmentBatchIds[index]]) continue;
+        const age = elapsed - arrivals[index];
+        if (age < 0) continue;
+        const intensity = (fade === null ? this.glow(age, strength[index], profile) : strength[index] * fade) * multiplier;
+        if (intensity > segmentLight[index]) segmentLight[index] = intensity;
       }
-      if (alpha > 0.012) this.appendLine(buffer, from, to, body.color, alpha);
-    };
-    if (visible) {
-      for (const {center, radius, indices} of this.segmentBatches) {
-        if (visible(center, radius)) for (const index of indices) glow(index);
+    }
+    for (let batch = 0; batch < segmentBatches.length; batch += 1) {
+      if (!visibleSegmentBatches[batch]) continue;
+      for (const index of segmentBatches[batch].indices) {
+        const {from, to, body, center} = segments[index];
+        if (!EchoWorld.active(body) || body.role === "phone") continue;
+        const alpha = sense ? Math.max(segmentLight[index], this.senseAt(center, sense)) : segmentLight[index];
+        if (alpha > 0.012) this.appendLine(buffer, from, to, body.color, alpha);
       }
-    } else this.segments.forEach((_segment, index) => glow(index));
+    }
     this.appendFloor(buffer, lights, time, footPower, sense);
   }
 
@@ -921,9 +960,13 @@ class EchoRenderer {
     if (sense) EchoWater.lightGridNear(light, sense.origin, sense.range, sense.strength * 0.79);
     for (const {wave, elapsed, fade, fromFoot} of lights) {
       const multiplier = fromFoot ? 0.68 * footPower : 0.71;
-      for (let i = 0; i < light.length; i += 1) {
-        const intensity = this.glow(elapsed - wave.floor.arrivals[i], wave.floor.strength[i], wave.profile, fade) * multiplier;
-        if (intensity > light[i]) light[i] = intensity;
+      const {indices, arrivals, strength} = wave.floor;
+      if (multiplier > 0) {
+        for (let slot = 0; slot < indices.length; slot += 1) {
+          const index = indices[slot];
+          const intensity = this.glow(elapsed - arrivals[index], strength[index], wave.profile, fade) * multiplier;
+          if (intensity > light[index]) light[index] = intensity;
+        }
       }
       EchoWater.appendCrests((a, b, color, alpha) => this.appendLine(buffer, a, b, tint ?? color, alpha), wave, time, fade ?? 1);
     }
@@ -1410,10 +1453,9 @@ class EchoRenderer {
     phoneAge = null, phone = null, footPower = 1, patrolFootPower = footPower, quietBlend = 0, sense = null,
     flash = null, warning = 0, letter = null,
     executionHint = false, interactionKey = executionHint ? "V" : "F", doorSigns = [], sightlines = [],
-    tutorialGuide = null, tutorialKeys = null} = {}) {
+    tutorialGuide = null, tutorialKeys = null, lights = this.waveLights(waves, time)} = {}) {
     const gl = this.gl;
     const {width, height, changed, pixelRatio} = this.resizeCanvas();
-    const lights = this.waveLights(waves, time);
     const active = Boolean(camera &&
       (flash || warning > 0.015 || sense || letter || lights.length || footprints.length || impacts.length ||
         bulletHits.length || airHits.length || stains.some((stain) => time - stain.time < 1.15) ||

@@ -21,6 +21,8 @@ const echoIntro = [
   {at: 2.82, sound: "doorClose", scan: true},
 ];
 
+const echoAimTapTravel = 9;
+
 class EchoGame {
   constructor() {
     this.canvas = document.getElementById("world");
@@ -59,6 +61,7 @@ class EchoGame {
     const audioPreparation = this.audio.prepare().catch(() => {});
     this.menuMusic = new EchoMenuMusic(this.ui.preferences.musicVolume / 100, this.ui.preferences.musicOrder);
     this.menuMusic.onChange = () => this.ui.updateMusic();
+    this.menuMusic.onProgress = () => this.ui.updateMusicProgress();
     this.ui.scene.music = this.menuMusic;
     this.ui.updateMusic();
     this.ending = new EchoEnding(() => this.showScreen("won"));
@@ -106,7 +109,7 @@ class EchoGame {
       }
       if (this.pressInput(code, event)) event.preventDefault();
     });
-    window.addEventListener("keyup", (event) => this.releaseInput(echoKeyCode(event)));
+    window.addEventListener("keyup", (event) => this.releaseInput(echoKeyCode(event), false, event));
     window.addEventListener("blur", () => this.pause());
     window.addEventListener("pagehide", () => {
       this.trigger = null;
@@ -147,8 +150,11 @@ class EchoGame {
       if (handled || event.button !== 0) consume(event);
     }, true);
     this.canvas.addEventListener("pointerdown", (event) => {
-      if (!this.inRound() || this.locked || !this.canvas.setPointerCapture) return;
-      const action = this.ui.actionFor("Mouse" + event.button);
+      if (!this.inRound() || event.pointerType !== "mouse") return;
+      const code = "Mouse" + event.button;
+      const action = this.ui.actionFor(code);
+      if (action === "aim") this.pressInput(code, event);
+      if (this.locked || !this.canvas.setPointerCapture) return;
       if (event.button !== 2 && action !== "aim" && action !== "fire") return;
       try {
         this.canvas.setPointerCapture(event.pointerId);
@@ -157,13 +163,16 @@ class EchoGame {
       }
     });
     window.addEventListener("mouseup", (event) => {
-      this.releaseInput("Mouse" + event.button);
+      this.releaseInput("Mouse" + event.button, false, event);
       if (this.inRound() && (event.button === 1 || event.button === 2)) consume(event);
     }, true);
-    this.canvas.addEventListener("pointercancel", () => {
+    window.addEventListener("pointerup", (event) => {
+      if (event.pointerType === "mouse") this.recoverMouseButtons(event);
+    }, true);
+    window.addEventListener("pointercancel", (event) => {
+      if (event.pointerType !== "mouse") return;
       for (const code of Object.keys(echoMouseBits)) this.releaseInput(code, true);
-    });
-    this.canvas.addEventListener("lostpointercapture", (event) => this.recoverMouseButtons(event.buttons));
+    }, true);
     this.canvas.addEventListener("webglcontextlost", (event) => {
       event.preventDefault();
       this.graphicsUnavailable = true;
@@ -185,31 +194,35 @@ class EchoGame {
     this.keys.add(code);
     if (action === "fire") this.pressTrigger(code);
     if (action === "aim" && !this.actionsLocked()) {
-      this.aimPress = {code, x: event.clientX, y: event.clientY, dragged: false, locked: this.locked, at: performance.now()};
+      this.aimPress = {code, x: event.clientX, y: event.clientY, dragged: false, locked: this.locked,
+        at: performance.now(), timeStamp: event.timeStamp};
       this.aimMouse = true;
     }
     if (action === "interact" || action === "execute") this.interact(action === "execute" ? "V" : "F");
     return true;
   }
 
-  releaseInput(code, cancelled = false) {
+  releaseInput(code, cancelled = false, event = null) {
     this.keys.delete(code);
     if (this.trigger?.input === code) this.trigger = null;
     const press = this.aimPress;
     if (!press || press.code !== code) return;
     if (!cancelled && this.mode === "playing") {
-      const shortPress = performance.now() - press.at < EchoWorld.tuning.aimTapTime;
-      const isTap = shortPress && (!echoMouseBits[code] || press.locked || this.locked || !press.dragged);
+      const timestamp = event?.timeStamp;
+      const elapsed = press.timeStamp > 0 && timestamp >= press.timeStamp ?
+        timestamp - press.timeStamp : performance.now() - press.at;
+      const moved = press.dragged || Math.hypot(event?.clientX - press.x, event?.clientY - press.y) > echoAimTapTravel;
+      const isTap = elapsed < EchoWorld.tuning.aimTapTime && (!echoMouseBits[code] || press.locked || this.locked || !moved);
       this.aimToggled = isTap && !this.aimToggled;
     }
     this.aimMouse = false;
     this.aimPress = null;
   }
 
-  recoverMouseButtons(buttons) {
-    if (typeof buttons !== "number") return;
+  recoverMouseButtons(event) {
+    if (typeof event.buttons !== "number") return;
     for (const [code, mask] of Object.entries(echoMouseBits)) {
-      if (this.keys.has(code) && !(buttons & mask)) this.releaseInput(code, true);
+      if (this.keys.has(code) && !(event.buttons & mask)) this.releaseInput(code, false, event);
     }
   }
 
@@ -224,9 +237,9 @@ class EchoGame {
     const {clientX: x, clientY: y, buttons} = event;
     this.mousePosition = [x, y];
     if (this.mode !== "playing" || this.actionsLocked()) return;
-    this.recoverMouseButtons(buttons);
     const press = this.aimPress;
-    if (press && echoMouseBits[press.code] && Math.hypot(x - press.x, y - press.y) > 5) press.dragged = true;
+    if (press && echoMouseBits[press.code] && Math.hypot(x - press.x, y - press.y) > echoAimTapTravel) press.dragged = true;
+    this.recoverMouseButtons(event);
     if (!this.locked && ((buttons & 2) || !(event.target === this.canvas || (buttons & 4)))) return;
     const dx = this.locked ? event.movementX || 0 : prior ? x - prior[0] : 0;
     const dy = this.locked ? event.movementY || 0 : prior ? y - prior[1] : 0;
@@ -386,6 +399,7 @@ class EchoGame {
   }
 
   finish(won) {
+    const {lesson} = this.state;
     this.menuMusic.fadeOut(0.35);
     this.audio.stopVoices();
     if (!won) {
@@ -393,8 +407,8 @@ class EchoGame {
       this.showScreen("lost");
       return;
     }
-    if (this.state.lesson) {
-      this.state.lesson.closing = true;
+    if (lesson) {
+      lesson.closing = true;
       this.mode = "tutorial-ending";
       this.clearRoundInput();
       this.audio.play("exit");
@@ -962,6 +976,7 @@ class EchoGame {
     const dz = (cx * forward - sx * sideways) * factor;
     const {bodyRadius} = EchoWorld.tuning;
     const moved = EchoWorld.move(state.position, dx, dz, bodyRadius, state.lesson?.walls);
+    if (moved) state.lesson?.crossHitLine(before, state.position);
     const requested = [x + dx, y, z + dz];
     const contact = moved < distance - 0.0001 ?
       EchoWorld.restrictedContact(before, requested, state.position, bodyRadius) ??
@@ -1324,6 +1339,9 @@ class EchoGame {
     if (this.mode === "playing" || this.mode === "tutorial-ending") this.advance(dt);
     else if (this.mode === "intro") this.advanceIntro(dt);
     this.advanceTutorialTransition(now);
+    const showMusicCards = !this.ui.musicPlaylist.hidden && !this.ui.musicTracks.hidden;
+    const beat = this.mode === "menu" || showMusicCards ? this.menuMusic.pulse() : 0;
+    if (showMusicCards) this.ui.updateMusicPulse(beat);
     const lesson = this.state?.lesson;
     const tutorialClosing = this.mode === "tutorial-ending";
     const caption = (this.mode === "playing" || tutorialClosing) && lesson ? lesson.captionAt(this.state.time) : "";
@@ -1340,7 +1358,8 @@ class EchoGame {
       const footprints = state.footprints.filter(({position}) => observable(position));
       const bulletHits = state.bulletHits.filter(({position}) => observable(position));
       const airHits = state.airHits.filter(({position}) => observable(position));
-      const alpha = this.renderer.echoAt(camera.position, waves, state.time);
+      const lights = this.renderer.waveLights(waves, state.time);
+      const alpha = this.renderer.lightAt(camera.position, lights);
       const inControl = this.mode === "playing" || closingScene;
       const sense = this.proximitySense(hearing.range);
       const interaction = this.mode === "playing" && !flash ? this.interaction() : null;
@@ -1370,7 +1389,7 @@ class EchoGame {
       }
       const footNoise = this.footVisibility();
       this.renderer.draw(camera, visible, waves, state.time,
-        {footprints, impacts: state.impacts, bulletHits, airHits, stains: state.stains, view, fov, phoneAge, phone: state.phone,
+        {footprints, impacts: state.impacts, bulletHits, airHits, stains: state.stains, view, fov, phoneAge, phone: state.phone, lights,
           doorSigns: inControl && !flash ? this.doorSigns() : [],
           sightlines: inControl ? state.patrols.filter((patrol) => patrol.alive) : [],
           flash, warning: hearing.warning, letter,
@@ -1381,7 +1400,7 @@ class EchoGame {
           tutorialGuide: inControl && !flash ? lesson?.guideAt(state.time - state.playStart) : null,
           tutorialKeys: inControl && !flash ? lesson?.floorKeys() : null});
     } else if (this.mode === "menu") {
-      this.ui.scene.draw(dt, this.ui.page, this.ui.preview);
+      this.ui.scene.draw(dt, this.ui.page, this.ui.preview, beat);
     } else if (this.mode === "paused" && this.pausedView) {
       this.ui.scene.drawPause(this.pausedView.camera, this.pausedView.fov);
     } else {

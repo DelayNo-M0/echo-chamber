@@ -24,7 +24,7 @@ const echoViewOptions = [
 ];
 const echoMenuTitles = {
   home: "ECHO CHAMBER", settings: "设置", equipment: "装备选择", achievements: "成就",
-  paused: "已暂停", won: "拾取成功", lost: "撤离失败",
+  paused: "已暂停", won: "任务完成", lost: "撤离失败",
 };
 const echoMusicOrderNames = {sequence: "顺序播放", shuffle: "随机播放", repeat: "单曲循环"};
 const echoKeyLabel = (code) => echoKeyLabels[code] ?? code.replace(/^(Key|Digit|Numpad)/, "");
@@ -50,6 +50,7 @@ class EchoMenu {
     this.settingsReturn = "home";
     this.binding = null;
     this.heading = document.getElementById("title");
+    this.titleStroke = new EchoTitleStroke(this.heading);
     this.actions = document.getElementById("menu-actions");
     this.tutorialButton = document.getElementById("menu-tutorial");
     this.primaryLabel = document.getElementById("primary-label");
@@ -72,6 +73,16 @@ class EchoMenu {
     this.homeMusic = document.getElementById("home-music");
     this.walkmanMusic = document.getElementById("walkman-music");
     this.musicTrack = document.getElementById("music-track");
+    this.musicPlaylist = document.getElementById("music-playlist");
+    this.musicPlaylist.style.setProperty("--song-rgb", echoMenuPulseTint.map(channel => (channel * 255).toFixed(1)).join(" "));
+    this.musicTracks = document.getElementById("music-tracks");
+    this.songStack = new EchoSongStack(this.musicTracks, direction => game.menuMusic.skip(direction));
+    this.musicImport = document.getElementById("music-import");
+    this.walkmanPlaylist = document.getElementById("walkman-playlist");
+    this.walkmanImport = document.getElementById("walkman-import");
+    this.songWheel = new EchoSongWheel(document.getElementById("walkman-tracks"), index => game.menuMusic.select(index));
+    this.musicFile = document.getElementById("music-file");
+    this.musicStatus = document.getElementById("music-status");
     this.musicToggle = this.musicPlayer.querySelector('[data-music="toggle"]');
     this.musicPosition = document.getElementById("music-position");
     this.musicTime = document.getElementById("music-time");
@@ -89,6 +100,11 @@ class EchoMenu {
       this.savePreferences();
     });
     this.musicPosition.addEventListener("change", () => this.game.menuMusic.seek(this.musicPosition.valueAsNumber));
+    this.musicFile.addEventListener("change", () => {
+      const files = Array.from(this.musicFile.files);
+      this.musicFile.value = "";
+      this.game.menuMusic.importCustomSongs(files);
+    });
     this.musicOrder.addEventListener("click", () => {
       const current = echoMusicOrders.indexOf(this.preferences.musicOrder);
       this.preferences.musicOrder = echoMusicOrders[(current + 1) % echoMusicOrders.length];
@@ -97,26 +113,33 @@ class EchoMenu {
       this.savePreferences();
     });
     this.firstEntry = document.getElementById("first-entry");
+    this.musicResize = new ResizeObserver(() => this.positionMusicPlaylist());
+    this.musicResize.observe(this.musicPlayer);
+    window.addEventListener("resize", () => this.positionMusicPlaylist());
+    this.stage.addEventListener("scroll", () => this.positionMusicPlaylist(), {passive: true});
     this.viewOptionDisplays = new Map();
     this.makeViewOptions();
     this.makeBindings();
     this.stage.addEventListener("click", (event) => {
       if (game.mode === "menu") {
-        const withinPlayer = this.musicPlayer.contains(event.target);
+        const withinPlayer = this.musicPlayer.contains(event.target) || this.musicPlaylist.contains(event.target);
         if (!withinPlayer) game.menuMusic.activate();
         if (this.page === "home" && !withinPlayer && !event.target.closest("button")) this.scene.track(event, true);
       }
       this.click(event);
     });
     this.stage.addEventListener("pointermove", (event) => {
-      if (game.mode === "menu" && (this.page === "home" || this.page === "equipment")) this.scene.track(event);
+      if (game.mode === "menu" && (this.page === "home" || this.page === "equipment") &&
+          !this.musicPlayer.contains(event.target) && !this.musicPlaylist.contains(event.target)) this.scene.track(event);
     });
     const retryMusic = (event) => {
       if (game.mode !== "menu" || !game.menuMusic.autoplayBlocked || !event.isTrusted) return;
+      if (this.songWheel.root.contains(event.target)) return;
       const control = event.target.closest?.("button");
       const activatesControl = event.type !== "keydown" || event.key === "Enter" || event.key === " ";
       if (activatesControl && control &&
-          (this.musicPlayer.contains(control) || control === this.tutorialButton || control === game.primary)) return;
+          (this.musicPlayer.contains(control) || this.musicPlaylist.contains(control) ||
+            control === this.tutorialButton || control === game.primary)) return;
       game.menuMusic.activate();
     };
     window.addEventListener("pointerup", retryMusic, true);
@@ -239,21 +262,128 @@ class EchoMenu {
   }
 
   updateMusic() {
+    if (this.stage.hidden || this.musicPlayer.hidden) return;
     const deck = this.game.menuMusic;
     const title = deck.title();
-    if (this.musicTrack.textContent !== title) this.musicTrack.textContent = title;
-    this.musicTrack.title = title;
-    const mode = deck.active ? "暂停" : "播放";
-    this.musicToggle.dataset.playing = String(deck.active);
-    this.musicToggle.setAttribute("aria-label", mode);
-    this.musicToggle.title = mode;
-    const {currentTime, duration} = deck.player;
+    const titleChanged = this.musicTrack.textContent !== title;
+    if (titleChanged || !this.musicTrack.title) {
+      this.musicTrack.textContent = title;
+      const listLabel = title ? "播放列表 · " + title : "播放列表";
+      this.musicTrack.title = listLabel;
+      this.musicTrack.setAttribute("aria-label", listLabel);
+    }
+    const status = deck.playbackMessage || deck.importMessage;
+    if (this.musicStatus.textContent !== status) this.musicStatus.textContent = status;
+    if (this.musicStatus.hidden !== !status) this.musicStatus.hidden = !status;
+    if (!this.musicPlaylist.hidden) {
+      this.renderMusicPlaylist(deck, {reposition: titleChanged});
+    }
+    const playing = String(deck.active);
+    if (this.musicToggle.dataset.playing !== playing) {
+      const mode = deck.active ? "暂停" : "播放";
+      this.musicToggle.dataset.playing = playing;
+      this.musicToggle.setAttribute("aria-label", mode);
+      this.musicToggle.title = mode;
+    }
+    this.updateMusicProgress();
+  }
+
+  updateMusicProgress() {
+    if (this.stage.hidden || this.musicPlayer.hidden) return;
+    const {currentTime, duration} = this.game.menuMusic.player;
     const total = Number.isFinite(duration) ? duration : 0;
-    this.musicPosition.disabled = !total;
-    this.musicPosition.max = total;
-    if (!this.musicPosition.matches(":active")) this.musicPosition.value = currentTime;
+    if (total !== this.musicDuration) {
+      this.musicDuration = total;
+      this.musicPosition.disabled = !total;
+      this.musicPosition.max = total;
+    }
+    if (Math.abs(this.musicPosition.valueAsNumber - currentTime) >= .125 && !this.musicPosition.matches(":active")) {
+      this.musicPosition.value = currentTime;
+    }
     const format = (time) => Math.floor(time / 60) + ":" + String(Math.floor(time) % 60).padStart(2, "0");
-    this.musicTime.textContent = format(currentTime) + " / " + format(total);
+    const time = format(currentTime) + " / " + format(total);
+    if (this.musicTime.textContent !== time) this.musicTime.textContent = time;
+  }
+
+  renderMusicPlaylist(deck, {opening = false, reposition = false} = {}) {
+    if (this.page === "settings") {
+      if (this.songWheel.songs !== deck.songs) this.songWheel.setSongs(deck.songs);
+      this.songWheel.sync(deck.index, opening);
+      if (opening || reposition) this.positionMusicPlaylist();
+      return;
+    }
+    const libraryChanged = this.songStack.songs !== deck.songs;
+    if (libraryChanged) this.songStack.setSongs(deck.songs, deck.index);
+    if (opening || reposition || libraryChanged) this.positionMusicPlaylist();
+    this.songStack.select(deck.index);
+    this.syncStackWaveforms(deck);
+  }
+
+  syncStackWaveforms(deck) {
+    const layout = this.songStack.layout;
+    if (this.playlistLayout !== layout) {
+      this.playlistLayout = layout;
+      this.waveformSlots = layout.slice(0, -1).map(card => Number(card.firstElementChild.dataset.musicIndex));
+      deck.prepareCustomWaveforms(this.waveformSlots);
+    }
+    for (const index of this.waveformSlots) this.songStack.setWaveform(index, deck.songs[index]?.waveform);
+  }
+
+  positionMusicPlaylist() {
+    if (this.musicPlaylist.hidden) return;
+    const player = this.musicPlayer.getBoundingClientRect();
+    const seek = this.musicPosition.getBoundingClientRect();
+    const viewportWidth = this.stage.clientWidth;
+    const viewportHeight = this.stage.clientHeight;
+    const wheel = this.page === "settings";
+    const margin = 10;
+    const anchor = Math.ceil(player.right) + 16;
+    const availableWidth = viewportWidth - anchor - margin;
+    const below = availableWidth < 150;
+    const idealWidth = wheel ? Math.max(196, Math.min(274, player.width * .72)) :
+      Math.max(220, Math.min(370, player.width * 1.10));
+    const rightPadding = parseFloat(getComputedStyle(this.stage).paddingRight);
+    const inlineWidth = Math.floor(viewportWidth - player.left - rightPadding);
+    const widthLimit = below ? Math.min(this.musicPlayer.parentElement.clientWidth, inlineWidth) : availableWidth;
+    const bottom = Math.min(viewportHeight - margin, seek.bottom + 4);
+    const availableHeight = below ? Math.min(360, viewportHeight * .72) : bottom - margin;
+    const size = wheel ? {width: Math.min(idealWidth, widthLimit)} : this.songStack.fit(idealWidth, widthLimit, availableHeight);
+    this.musicPlaylist.dataset.dock = below ? "below" : "side";
+    if (below && this.musicPlaylist.previousElementSibling !== this.musicPlayer) this.musicPlayer.after(this.musicPlaylist);
+    if (!below && this.musicPlaylist.parentElement !== this.stage) this.stage.append(this.musicPlaylist);
+    this.musicPlaylist.style.width = size.width + "px";
+    this.musicPlaylist.style.visibility = !below && (player.bottom < 0 || player.top >= viewportHeight) ? "hidden" : "";
+    const height = size.height ?? this.walkmanPlaylist.offsetHeight;
+    const top = wheel ? player.top + (player.height - height) / 2 : bottom - height;
+    this.musicPlaylist.style.left = below ? "" : anchor + "px";
+    this.musicPlaylist.style.top = below ? "" : Math.max(margin, Math.min(viewportHeight - height - margin, top)) + "px";
+    if (!wheel) this.syncStackWaveforms(this.game.menuMusic);
+  }
+
+  updateMusicPulse(beat) {
+    const level = (Math.round(beat * 64) / 64).toFixed(4);
+    if (level === this.playlistPulse) return;
+    this.playlistPulse = level;
+    this.musicPlaylist.style.setProperty("--song-pulse", level);
+  }
+
+  setMusicPlaylist(open) {
+    this.musicPlaylist.hidden = !open;
+    this.musicTrack.setAttribute("aria-expanded", String(open));
+    if (!open) {
+      this.songStack.close();
+      this.songWheel.close();
+      this.playlistLayout = null;
+      this.game.menuMusic?.prepareCustomWaveforms([]);
+      if (this.musicPlaylist.parentElement !== this.stage) this.stage.append(this.musicPlaylist);
+      return;
+    }
+    const wheel = this.page === "settings";
+    this.musicTracks.hidden = wheel;
+    this.walkmanPlaylist.hidden = !wheel;
+    this.renderMusicPlaylist(this.game.menuMusic, {opening: true});
+    if (wheel) this.songWheel.root.focus({preventScroll: true});
+    else this.songStack.enter();
   }
 
   placeMusicPlayer() {
@@ -261,6 +391,9 @@ class EchoMenu {
     const target = settingsPlayer ? this.walkmanMusic : this.homeMusic;
     if (this.musicPlayer.parentElement !== target) target.append(this.musicPlayer);
     this.musicPlayer.hidden = this.page !== "home" && !settingsPlayer;
+    this.game.menuMusic.setAnalysisSuspended(this.musicPlayer.hidden);
+    if (this.musicPlayer.hidden) this.setMusicPlaylist(false);
+    else this.updateMusic();
     this.musicPlayer.setAttribute("aria-label", settingsPlayer ? "随身听播放器" : "音乐播放器");
   }
 
@@ -297,17 +430,28 @@ class EchoMenu {
   }
 
   show(page) {
-    if (page !== this.page) this.scene.clearPointer();
+    const drawTitle = page === "home" && (this.page !== page || this.stage.hidden);
+    this.titleStroke.stop();
+    if (page !== this.page) {
+      this.scene.clearPointer();
+      this.setMusicPlaylist(false);
+    }
     this.page = page;
     this.stage.dataset.screen = page;
     this.stage.hidden = false;
     this.heading.textContent = echoMenuTitles[page];
     if (page === "home") {
-      this.heading.append(" ");
+      const brand = document.createElement("span");
+      brand.dataset.titleLine = 0;
+      brand.lang = "en";
+      brand.textContent = echoMenuTitles.home;
       const translation = document.createElement("span");
       translation.className = "menu-title-translation";
-      translation.textContent = "回声暗室";
-      this.heading.append(translation);
+      const subtitle = document.createElement("span");
+      subtitle.dataset.titleLine = 1;
+      subtitle.textContent = "回声暗室";
+      translation.append(subtitle);
+      this.heading.replaceChildren(brand, " ", translation);
     }
     this.binding = null;
     this.capture.hidden = true;
@@ -337,10 +481,14 @@ class EchoMenu {
       this.preview = this.preferences.equipment;
       this.renderEquipment();
     }
+    if (drawTitle) this.titleStroke.play();
   }
 
   hide() {
     this.scene.clearPointer();
+    this.titleStroke.stop();
+    this.game.menuMusic.setAnalysisSuspended(true);
+    this.setMusicPlaylist(false);
     this.failureCaption.hidden = true;
     this.stage.hidden = true;
     this.game.canvas.classList.remove("scene-defocused");
@@ -358,10 +506,21 @@ class EchoMenu {
   }
 
   click(event) {
+    if (this.songStack.removalCard && !this.songStack.removalCard.contains(event.target)) {
+      this.songStack.showRemoval(null);
+    }
     const button = event.target.closest("button");
     if (!button) return;
-    const {difficulty, volume, binding, bindMouse, equipment, music, walkman} = button.dataset;
-    if (music) {
+    const {difficulty, volume, binding, bindMouse, equipment, music, musicIndex, walkman} = button.dataset;
+    if (button === this.musicTrack) {
+      this.setMusicPlaylist(this.musicPlaylist.hidden);
+    } else if (button === this.musicImport || button === this.walkmanImport) {
+      this.musicFile.click();
+    } else if (button === this.songStack.removalButton) {
+      this.confirmSongRemoval();
+    } else if (musicIndex !== undefined) {
+      this.clickSongCard(button, Number(musicIndex));
+    } else if (music) {
       if (music === "toggle") this.game.menuMusic.toggle();
       else this.game.menuMusic.skip(music === "next" ? 1 : -1);
     } else if (walkman) {
@@ -380,6 +539,7 @@ class EchoMenu {
       this.savePreferences();
       this.renderSettings();
     } else if (binding) {
+      if (!this.musicPlaylist.hidden) this.setMusicPlaylist(false);
       this.binding = binding;
       this.capture.hidden = false;
       this.bindMessage.textContent = "按新键，Esc 取消";
@@ -419,6 +579,40 @@ class EchoMenu {
     }
   }
 
+  clickSongCard(button, index) {
+    const deck = this.game.menuMusic;
+    const card = button.parentElement;
+    if (card === this.songStack.removalCard) {
+      this.songStack.showRemoval(null);
+      return;
+    }
+    if (!deck.songs[index]?.file || card !== this.songStack.front || index !== deck.index) {
+      deck.select(index);
+      return;
+    }
+    if (!this.songStack.motions.has(card) && !this.removingSong) this.songStack.showRemoval(card);
+  }
+
+  async confirmSongRemoval() {
+    const card = this.songStack.removalCard;
+    if (!card || card !== this.songStack.front || this.removingSong) return;
+    const deck = this.game.menuMusic;
+    const index = Number(card.firstElementChild.dataset.musicIndex);
+    const song = deck.songs[index];
+    if (!song?.file || index !== deck.index) return;
+    this.removingSong = song;
+    card.setAttribute("aria-busy", "true");
+    try {
+      const removed = await deck.removeCustomSong(song);
+      if (removed && !this.musicPlaylist.hidden && this.page === "home" && document.activeElement === document.body) {
+        (this.songStack.front?.firstElementChild ?? this.musicImport).focus({preventScroll: true});
+      }
+    } finally {
+      this.removingSong = null;
+      card.removeAttribute("aria-busy");
+    }
+  }
+
   back() {
     if (this.page === "settings") {
       this.show(this.settingsReturn);
@@ -439,6 +633,16 @@ class EchoMenu {
       if (event.repeat) return;
       if (code === "Escape") this.cancelBinding();
       else if (echoBindableInput.test(code)) this.chooseBinding(code);
+      return;
+    }
+    if (code === "Escape" && !this.musicPlaylist.hidden) {
+      event.preventDefault();
+      if (this.songStack.removalCard) {
+        this.songStack.showRemoval(null);
+        return;
+      }
+      this.setMusicPlaylist(false);
+      this.musicTrack.focus({preventScroll: true});
       return;
     }
     if (code === "Escape" && (this.page === "settings" || this.page === "equipment" || this.page === "achievements")) {
